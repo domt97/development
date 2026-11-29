@@ -18,3 +18,6 @@
 # Kafka Connect secrets (only the .example files are committed)
 docker/kafka-connect/secrets/*
 !docker/kafka-connect/secrets/*.example
+# Keycloak secrets (only the .example file is committed)
+docker/keycloak/secrets/*
+!docker/keycloak/secrets/*.example

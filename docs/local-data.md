@@ -5,7 +5,8 @@
 | postgres | databases `store`, `inventory`, `cart`, `orders`, Debezium's replication slots (`debezium_store_v2_slot`, `debezium_inventory_slot`), the publications and the connectors' heartbeat tables (`store.debezium_heartbeat`, `inventory.debezium_heartbeat`) | named volume `postgres_data` |
 | zookeeper | Kafka cluster id, topic and broker metadata | named volumes `zookeeper_data`, `zookeeper_log` |
 | kafka | topics, consumer offsets, Kafka Connect's connector configs, offsets and status (`_connect_*`), Schema Registry's `_schemas` | named volume `kafka_data` |
-| redis | cache (append-only file) | named volume `redis_data` |
+| redis | cache (append-only file); later the gateway's sessions, which hold users' tokens | named volume `redis_data` |
+| keycloak | the `oms` realm (clients, users, roles), the signing keys, sessions and login events (7 days), in an H2 file store | named volume `keycloak_data` |
 | kafka-connect, schemaregistry, kafka-ui | nothing of their own (state is in Kafka) | – |
 | localstack | S3 objects, SQS messages, EventBridge rules | **not kept** (see below) |
 
@@ -40,7 +41,7 @@ and Kafka Connect refuses to start (see *Kafka Connect exits after a Kafka reset
 - **Everything:** stop the services, `docker compose down -v`, then `docker compose up -d` (the empty volume creates
   the databases again, `postgres/init/01-databases.sh`), Terraform in `infra/local`, and the connectors' first setup
   (`docs/connectors.md`: topics first, then start stores-service and inventory-service once, both publication SQL files,
-  register).
+  register). Keycloak starts over too: the realm is imported again, with new signing keys (*Keycloak* below).
 
 ## Switching to these volumes (once)
 
@@ -88,6 +89,68 @@ kt --describe --topic _connect_offsets | head -1
 
 Then restart stores-service and inventory-service (their Kafka clients also hold the old metadata). A restarted container
 keeps its old log: always read it with `--since`, or an old "Kafka Connect started" line looks like success.
+
+## Keycloak
+
+The local identity provider (ADR 0008 in oms-workspace): `http://localhost:8180`, realm `oms`, bound to 127.0.0.1 only.
+Dev mode, no TLS, one node, known passwords: **local only**. Admin console `http://localhost:8180/admin` (master realm,
+the bootstrap admin from the secrets file).
+
+**Secrets.** `docker/keycloak/secrets/keycloak.env.example` (committed) holds working local values; a git-ignored
+`keycloak.env` next to it overrides any of them. Compose reads both, in that order, and the container refuses to start
+when a value is empty (`docker logs keycloak`).
+
+**What is in the realm** (`docker/keycloak/realm-oms.json`). Access tokens live 5 minutes and carry the user's `sub`,
+never merchant or store claims.
+
+| Client | Kind | Token audience | Notes |
+|--------|------|----------------|-------|
+| `oms-gateway` | confidential, sign-in (authorization code) | `oms-api` | redirect `http://localhost:5173/auth/login/oauth2/code/oms`; no `email` claim, no roles |
+| `oms-admin` | public, PKCE S256 required | `oms-api` | redirect `http://localhost:8199/cb`; the only client whose tokens carry `platform-admin` (`realm_access.roles`) |
+| `order-service`, `ops` | client credentials only | `oms-internal` | for `/internal/**` |
+
+Users (password `OMS_LOCAL_USER_PASSWORD`), with fixed ids, so their `sub` stays the same after a reset:
+`platform.admin` (`00000000-0000-4000-a000-000000000001`, role `platform-admin`), `owner` (`…0002`), `manager`
+(`…0003`), `staff` (`…0004`). Their memberships come from stores-service, not from Keycloak. Self-registration is off.
+
+**Getting a token.** No client allows the password grant.
+
+```bash
+cd docker
+# a user, through the real sign-in (authorization code + PKCE); prints only the access token
+TOKEN=$(./keycloak/get-token.sh oms-admin platform.admin)
+# a service token
+set -a; . keycloak/secrets/keycloak.env.example; [ -f keycloak/secrets/keycloak.env ] && . keycloak/secrets/keycloak.env; set +a
+# the secret goes in on stdin, not on curl's command line
+TOKEN=$(printf '%s' "$OPS_CLIENT_SECRET" | curl -sS --max-time 10 localhost:8180/realms/oms/protocol/openid-connect/token \
+  -d grant_type=client_credentials -d client_id=ops --data-urlencode client_secret@- \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+```
+Never paste a token or a secret into a chat or a ticket. `./keycloak/smoke.sh` checks the realm and the
+`MerchantMemberChanged` topic and prints only decoded claims.
+
+**The realm file is imported once**, when the realm does not exist yet (`Realm 'oms' already exists. Import skipped`
+in the log after that). A changed `realm-oms.json`, or a changed secret or password in `keycloak.env`, reaches the realm
+only after a reset; the bootstrap admin is the one value outside the realm. Reset:
+
+```bash
+cd docker
+docker compose rm -sf keycloak
+# the realm, its users and the signing keys; anything made by hand in the admin console is lost
+docker volume rm docker_keycloak_data
+docker compose up -d keycloak
+# when "healthy" (about 30-60 s)
+./keycloak/smoke.sh
+```
+The signing keys are new after a reset, so every issued token becomes invalid; once the gateway exists, also delete its
+sessions in Redis (`spring:session:*` keys), which hold the old tokens.
+
+Checks that change state, run by hand: restart without a reset (`docker compose restart keycloak`: the log says the import
+was skipped, `smoke.sh` still passes); an empty value (`OPS_CLIENT_SECRET=` in `keycloak.env`, then
+`docker compose up -d keycloak`: the container exits with code 1 and imports nothing; remove the line afterwards).
+
+Use `localhost`, not `127.0.0.1`, in the browser: the redirects are registered for `localhost`. Browser cookies ignore
+ports, so every app on `localhost` shares one cookie space.
 
 ## LocalStack
 
