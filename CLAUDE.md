@@ -9,21 +9,24 @@ resources are defined today.
 
 | Path | Contains |
 |------|----------|
-| `docker/docker-compose.yml` | Kafka + Zookeeper, Kafka UI (8080), Schema Registry (9085), Kafka Connect with Debezium (9084), Postgres 16 (5432, DBs `store`, `inventory`, `cart`, `orders`), Redis (6379), LocalStack |
+| `docker/docker-compose.yml` | Kafka + Zookeeper, Kafka UI (8080), Schema Registry (9085), Kafka Connect with Debezium (9084), Postgres 16 (5432, DBs `store`, `inventory`, `cart`, `orders`), Redis (6379), Keycloak (8180, 127.0.0.1 only), LocalStack |
 | `docker/postgres/init/01-databases.sh` | Creates the service databases (`store`, `inventory`, `cart`, `orders`) on a fresh volume; idempotent, run it by hand on an existing one |
-| `docker/kafka/create-topics.sh` | Message topics with their partition count: stock commands and replies (ADR 0006), checkout (ADR 0007), `ProductCreated` / `ProductUpdated`; not the DLTs (services) or Debezium heartbeat topics |
+| `docker/kafka/create-topics.sh` | Message topics with their partition count and config: stock commands and replies (ADR 0006), checkout (ADR 0007), `ProductCreated` / `ProductUpdated`, the compacted `MerchantMemberChanged` (ADR 0008); not the DLTs (services) or Debezium heartbeat topics |
+| `docker/keycloak/realm-oms.json` | Keycloak realm `oms` (ADR 0008): clients `oms-gateway`, `oms-admin`, `order-service`, `ops`, role `platform-admin`, four local users with fixed ids |
+| `docker/keycloak/get-token.sh`, `smoke.sh` | A user's access token through the real sign-in (PKCE); the realm and topic checks |
+| `docker/keycloak/secrets/keycloak.env.example` | Keycloak's local secrets and passwords (committed, local only); `keycloak.env` overrides it |
 | `docker/kafka-connect/connectors/*.json` | Connector configs: `postgres-cdc` (stores-service outbox), `inventory-outbox-cdc`, `order-outbox-cdc` |
 | `docker/kafka-connect/sql/*.sql` | Publications and heartbeat tables per database |
 | `docker/kafka-connect/register-connectors.sh` | Applies every connector config and waits until it is RUNNING |
 | `docker/infra/local/*.tf` | Terraform for LocalStack: S3 bucket (with browser-upload CORS and a lifecycle rule for uploaded import files), SQS queue, EventBridge rule and target |
 | `docs/connectors.md` | Connector setup, WAL and replication slots, verify steps, runbooks, how to change a connector |
-| `docs/local-data.md` | What survives a restart, how to reset, recovering Kafka Connect |
+| `docs/local-data.md` | What survives a restart, how to reset, recovering Kafka Connect, Keycloak (tokens, reset) |
 
 ## Changing things — checklist
 
 Read the matching section of `docs/connectors.md` or `docs/local-data.md` first; they hold the order of steps.
 
-1. **New topic**: add it to `docker/kafka/create-topics.sh`. Topic name = message type (workspace system rule 8).
+1. **New topic**: add it to `docker/kafka/create-topics.sh` with its partitions and config (`ensure_topic`). Topic name = message type (workspace system rule 8).
    Never add partitions to an existing topic: keys move and their order breaks.
 2. **Connector change** (a new outbox column placed as header or field, a new table): follow *Changing an outbox
    connector* in `docs/connectors.md` — the service migration goes first, the connector second. Connectors are never
@@ -42,7 +45,8 @@ Cross-repo order for these changes: workspace skills `change-event` and `add-aws
 
 There is no CI in this repo. A change is checked by running it: `cd docker && docker compose up -d`, then the steps of
 *First setup, and after a Kafka reset* in `docs/connectors.md`, then the **Verify** step of each connector touched.
-Say plainly which of these were run and which were not.
+A change to Keycloak (compose service, realm file, image) is checked with `./keycloak/smoke.sh` and the manual checks
+in `docs/local-data.md`, *Keycloak* (restart, an empty value, reset). Say plainly which of these were run and which were not.
 
 ## Git workflow
 
@@ -50,12 +54,17 @@ Say plainly which of these were run and which were not.
 
 ## Pitfalls
 
-- Secrets: only `docker/kafka-connect/secrets/*.example` is committed. Never commit a filled-in secrets file.
+- Secrets: only `docker/kafka-connect/secrets/*.example` and `docker/keycloak/secrets/*.example` are committed. Never commit a
+  filled-in secrets file. The Keycloak example holds working **local-only** values; never reuse them elsewhere.
 - One Postgres server holds every service database (`store`, `inventory`, `cart`, `orders`), so they share one WAL: a stopped or idle connector keeps WAL from being
   removed and can fill the disk (`docs/connectors.md`, *WAL, replication slots and the heartbeat*).
 - `store.debezium_heartbeat`, `inventory.debezium_heartbeat` and `orders.debezium_heartbeat` are created by the SQL scripts here, not by the
   services' Flyway migrations.
-- Topic sizes here (6 partitions, 14 days) are local values, not production sizing.
+- Topic sizes here (6 partitions, 14 days, the compaction settings of `MerchantMemberChanged`) are local values, not production sizing.
+- Keycloak imports `realm-oms.json` only when the realm does not exist: a changed realm file or a changed secret needs a
+  volume reset (`docs/local-data.md`, *Keycloak*). It is infrastructure with its own H2 store, not an OMS service database.
+  It listens on 127.0.0.1 only, because its passwords are known. On an image bump, re-check the healthcheck, `get-token.sh`'s
+  login-form parsing and the realm field names, then run `smoke.sh`.
 - `localstack/localstack.sh` is not part of any setup step; Terraform creates the LocalStack resources.
 - The aws provider is pinned `< 5.86.0` (`main.tf`): newer versions never finish creating the bucket lifecycle rule against
   LocalStack 3.8.1. Lift the pin only together with a LocalStack upgrade, after `terraform apply` twice gives an empty second plan.

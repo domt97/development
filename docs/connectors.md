@@ -24,7 +24,7 @@ docker compose up -d --force-recreate kafka-connect
 
 | Connector | Database / table | Slot | Publication | Topics |
 |-----------|------------------|------|-------------|--------|
-| `postgres-cdc` | `store.outbox_events` (stores-service) + `store.debezium_heartbeat` | `debezium_store_v2_slot` | `debezium_store_v2_publication` (`sql/store-outbox-cdc.sql`, insert-only; first created by Debezium's former `filtered` autocreate) | `ProductCreated`, `ProductUpdated` (pre-created; older stacks: *Recreate ProductCreated / ProductUpdated* below) |
+| `postgres-cdc` | `store.outbox_events` (stores-service) + `store.debezium_heartbeat` | `debezium_store_v2_slot` | `debezium_store_v2_publication` (`sql/store-outbox-cdc.sql`, insert-only; first created by Debezium's former `filtered` autocreate) | `ProductCreated`, `ProductUpdated` (pre-created; older stacks: *Recreate ProductCreated / ProductUpdated* below); `MerchantMemberChanged` (pre-created, compacted; stores-service does not write it yet) |
 | `inventory-outbox-cdc` | `inventory.outbox_events` (inventory-service V5) + `inventory.debezium_heartbeat` | `debezium_inventory_slot` | `debezium_inventory_publication` (`sql/inventory-outbox-cdc.sql`, insert-only) | the stock replies of ADR 0006 (pre-created) |
 | `order-outbox-cdc` | `orders.outbox_events` (order-service V1) + `orders.debezium_heartbeat` | `debezium_orders_slot` | `debezium_orders_publication` (`sql/order-outbox-cdc.sql`, insert-only) | `CheckoutRejected` today; `CheckoutPlaced` and the stock commands later (pre-created) |
 
@@ -183,6 +183,16 @@ text (ADR 0004 in oms-workspace). stores-service must run at least `V9`. Setting
 insert-only publication from `kafka-connect/sql/store-outbox-cdc.sql` (`publication.autocreate.mode: disabled`),
 heartbeat every 60 s into `store.debezium_heartbeat` (dropped by the `Filter` before the EventRouter; Debezium's own
 records go to `__debezium-heartbeat.store`, auto-created with 1 partition), `snapshot.mode=never`.
+
+**No `topic.creation` here** (unlike `inventory-outbox-cdc` and `order-outbox-cdc`): a topic missing when its first
+event arrives is auto-created by the broker with 1 partition and `cleanup.policy=delete`. So `./kafka/create-topics.sh`
+creates every topic this connector writes, before stores-service and before any listener of them starts.
+`MerchantMemberChanged` (store membership snapshots, ADR 0008 in oms-workspace) needs no connector change: it routes like
+every event, by `event_type`, keyed by `aggregate_id` = the member id (a `uuid` column, so always lowercase, which keeps
+compaction keys exact). Its topic is compacted (`cleanup.policy=compact`, local `segment.ms` 10 min): a removed member
+is a snapshot with `status=REMOVED`, never a tombstone (`tombstones.on.delete=false`). Do not insert a test row for it by
+hand: a consumer reading the topic from the start would later apply it as a real membership. Its route is verified with
+the stores-service change that writes it (*Verify postgres-cdc*).
 
 **Switching an existing stack** (the publication was created by Debezium's former `filtered` autocreate with every
 operation): run `store-outbox-cdc.sql` **first** (it `ALTER`s the publication to insert-only and adds the heartbeat table,

@@ -197,6 +197,46 @@ services:
     volumes:
       - redis_data:/data
 
+  # Identity provider (ADR 0008 in oms-workspace). Dev mode with its own H2 store in keycloak_data, not a database in
+  # the shared Postgres. LOCAL ONLY: no TLS, single node, known passwords; bound to 127.0.0.1. The realm file is
+  # imported once, when the realm does not exist yet: to apply a change, reset the volume (docs/local-data.md).
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    container_name: keycloak
+    env_file:
+      - path: ./keycloak/secrets/keycloak.env.example
+        required: true
+      - path: ./keycloak/secrets/keycloak.env   # git-ignored override
+        required: false
+    environment:
+      KC_HOSTNAME: http://localhost:8180   # the token issuer, the same for host and container callers
+      KC_HEALTH_ENABLED: "true"            # /health/ready on the management port 9000 (not published)
+    # The guard stops the start when a value is empty: an import with an unresolved ${...} placeholder would be stored
+    # in the volume and survive restarts.
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        for v in KC_BOOTSTRAP_ADMIN_USERNAME KC_BOOTSTRAP_ADMIN_PASSWORD OMS_GATEWAY_CLIENT_SECRET \
+                 ORDER_SERVICE_CLIENT_SECRET OPS_CLIENT_SECRET OMS_LOCAL_USER_PASSWORD; do
+          if [ -z "$${!v:-}" ]; then
+            echo "keycloak: $$v is empty (docker/keycloak/secrets/keycloak.env*); not starting" >&2
+            exit 1
+          fi
+        done
+        exec /opt/keycloak/bin/kc.sh start-dev --import-realm
+    ports:
+      - "127.0.0.1:8180:8080"
+    volumes:
+      - keycloak_data:/opt/keycloak/data
+      - ./keycloak/realm-oms.json:/opt/keycloak/data/import/realm-oms.json:ro
+    healthcheck:
+      # No curl in the image: bash builtins only.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && IFS= read -r line <&3 && [[ $$line == *' 200 '* ]]"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
   postgres:
     image: postgres:16
     container_name: postgres
@@ -233,3 +273,4 @@ volumes:
   zookeeper_log: {}
   kafka_data: {}
   redis_data: {}
+  keycloak_data: {}
