@@ -211,18 +211,27 @@ services:
     environment:
       KC_HOSTNAME: http://localhost:8180   # the token issuer, the same for host and container callers
       KC_HEALTH_ENABLED: "true"            # /health/ready on the management port 9000 (not published)
+      # The admin API logs "Password policy not met for user <handle>" (with a stack) at WARN on a refused sign-up or
+      # reset: kept at ERROR so no handle reaches the log (BR-USR-12, open question 78). Events are off in the realm.
+      KC_LOG_LEVEL: "info,org.keycloak.services.resources.admin:error"
     # The guard stops the start when a value is empty: an import with an unresolved ${...} placeholder would be stored
     # in the volume and survive restarts.
     entrypoint: ["/bin/bash", "-c"]
     command:
       - |
         for v in KC_BOOTSTRAP_ADMIN_USERNAME KC_BOOTSTRAP_ADMIN_PASSWORD OMS_GATEWAY_CLIENT_SECRET \
-                 ORDER_SERVICE_CLIENT_SECRET OPS_CLIENT_SECRET OMS_LOCAL_USER_PASSWORD; do
+                 ORDER_SERVICE_CLIENT_SECRET OPS_CLIENT_SECRET OMS_AUTH_CLIENT_SECRET OMS_AUTH_ADMIN_CLIENT_SECRET \
+                 OMS_LOCAL_USER_PASSWORD; do
           if [ -z "$${!v:-}" ]; then
             echo "keycloak: $$v is empty (docker/keycloak/secrets/keycloak.env*); not starting" >&2
             exit 1
           fi
         done
+        # The realm's password rule (BR-USR-09) applies to the fixed local users too.
+        if [ "$${#OMS_LOCAL_USER_PASSWORD}" -lt 12 ]; then
+          echo "keycloak: OMS_LOCAL_USER_PASSWORD is shorter than 12 characters; not starting" >&2
+          exit 1
+        fi
         exec /opt/keycloak/bin/kc.sh start-dev --import-realm
     ports:
       - "127.0.0.1:8180:8080"
