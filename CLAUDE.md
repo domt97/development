@@ -12,8 +12,8 @@ resources are defined today.
 | `docker/docker-compose.yml` | Kafka + Zookeeper, Kafka UI (8080), Schema Registry (9085), Kafka Connect with Debezium (9084), Postgres 16 (5432, DBs `store`, `inventory`, `cart`, `orders`), Redis (6379), Keycloak (8180, 127.0.0.1 only), LocalStack |
 | `docker/postgres/init/01-databases.sh` | Creates the service databases (`store`, `inventory`, `cart`, `orders`) on a fresh volume; idempotent, run it by hand on an existing one |
 | `docker/kafka/create-topics.sh` | Message topics with their partition count and config: stock commands and replies (ADR 0006), checkout (ADR 0007), `ProductCreated` / `ProductUpdated`, the compacted `MerchantMemberChanged` (ADR 0008); not the DLTs (services) or Debezium heartbeat topics |
-| `docker/keycloak/realm-oms.json` | Keycloak realm `oms` (ADR 0008): clients `oms-gateway`, `oms-admin`, `order-service`, `ops`, role `platform-admin`, four local users with fixed ids |
-| `docker/keycloak/get-token.sh`, `smoke.sh` | A user's access token through the real sign-in (PKCE); the realm and topic checks |
+| `docker/keycloak/realm-oms.json` | Keycloak realm `oms` (ADR 0008, ADR 0009): clients `oms-auth`, `oms-auth-admin`, `oms-gateway`, `oms-admin`, `order-service`, `ops`; role `platform-admin`; group `staff`; the admin permission of `oms-auth-admin` (staff only); password policy, brute force, user profile; four local users with fixed ids |
+| `docker/keycloak/get-token.sh`, `smoke.sh` | A user's access token (`oms-auth` password grant for staff, `oms-admin` PKCE for platform admins); the realm and topic checks |
 | `docker/keycloak/secrets/keycloak.env.example` | Keycloak's local secrets and passwords (committed, local only); `keycloak.env` overrides it |
 | `docker/kafka-connect/connectors/*.json` | Connector configs: `postgres-cdc` (stores-service outbox), `inventory-outbox-cdc`, `order-outbox-cdc` |
 | `docker/kafka-connect/sql/*.sql` | Publications and heartbeat tables per database |
@@ -64,7 +64,11 @@ in `docs/local-data.md`, *Keycloak* (restart, an empty value, reset). Say plainl
 - Keycloak imports `realm-oms.json` only when the realm does not exist: a changed realm file or a changed secret needs a
   volume reset (`docs/local-data.md`, *Keycloak*). It is infrastructure with its own H2 store, not an OMS service database.
   It listens on 127.0.0.1 only, because its passwords are known. On an image bump, re-check the healthcheck, `get-token.sh`'s
-  login-form parsing and the realm field names, then run `smoke.sh`.
+  login-form parsing and the realm field names, then run `smoke.sh` (the password grant is removed in OAuth 2.1: check
+  it still works). Never put a platform admin in the `staff` group: `oms-auth-admin` (auth-service) manages every member
+  of it. The `admin-permissions` client in the realm file is Keycloak's own export: change the permission in a running
+  realm, export it (partial export with clients) and copy it back, rather than writing it by hand. Keycloak events stay
+  off (they log usernames); `smoke.sh` is bash-3.2-safe: never put quoted JSON inside `"$(...)"`.
 - `localstack/localstack.sh` is not part of any setup step; Terraform creates the LocalStack resources.
 - The aws provider is pinned `< 5.86.0` (`main.tf`): newer versions never finish creating the bucket lifecycle rule against
   LocalStack 3.8.1. Lift the pin only together with a LocalStack upgrade, after `terraform apply` twice gives an empty second plan.

@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# Prints an access token for a local user, through the real sign-in: authorization code + PKCE (S256), no password
-# grant (none is enabled in the realm). Only the token goes to stdout; status goes to stderr. Never paste a token
+# Prints an access token for a local user. Only the token goes to stdout; status goes to stderr. Never paste a token
 # into a chat or a ticket.
 #
 # Usage (from docker/, Keycloak running): TOKEN=$(./keycloak/get-token.sh <client> <user>)
-#   client: oms-admin (platform admins, PKCE; ADR 0008) or oms-gateway (what the gateway would get)
-#   user:   platform.admin | owner | manager | staff
-# Service clients (order-service, ops) use client credentials instead: docs/local-data.md, *Keycloak*.
+#   client: oms-admin: platform admins, through Keycloak's sign-in page (authorization code + PKCE S256; ADR 0008)
+#           oms-auth:  staff, through the password grant, as auth-service does (ADR 0009); no openid scope
+#   user:   platform.admin | owner | manager | staff (password OMS_LOCAL_USER_PASSWORD from the secrets files),
+#           or any other user (oms-auth only): the password is asked on the terminal, never taken from an argument
+#           or a variable (shell history)
+# Service clients (order-service, ops, oms-gateway, oms-auth-admin) use client credentials instead: docs/local-data.md.
 #
 # It reads the login form of the pinned Keycloak version (docker-compose.yml); re-check it on an image bump.
 set -euo pipefail
 
-client=${1:?usage: get-token.sh <oms-admin|oms-gateway> <user>}
-user=${2:?usage: get-token.sh <oms-admin|oms-gateway> <user>}
+client=${1:?usage: get-token.sh <oms-admin|oms-auth> <user>}
+user=${2:?usage: get-token.sh <oms-admin|oms-auth> <user>}
 here=$(cd "$(dirname "$0")" && pwd)
-base=http://localhost:8180/realms/oms/protocol/openid-connect
+# KC_URL points the script at another Keycloak (a throwaway test container); the stack's is http://localhost:8180.
+base=${KC_URL:-http://localhost:8180}/realms/oms/protocol/openid-connect
 
 # The same layering as docker-compose.yml: the example first, then the git-ignored override.
 set -a
@@ -23,17 +26,36 @@ if [[ -f "$here/secrets/keycloak.env" ]]; then . "$here/secrets/keycloak.env"; f
 set +a
 
 case "$client" in
-  oms-admin)   redirect=http://localhost:8199/cb; secret= ;;
-  oms-gateway) redirect=http://localhost:5173/auth/login/oauth2/code/oms; secret=$OMS_GATEWAY_CLIENT_SECRET ;;
-  *) echo "get-token: unknown client $client (oms-admin or oms-gateway)" >&2; exit 2 ;;
+  oms-admin|oms-auth) ;;
+  *) echo "get-token: unknown client $client (oms-admin or oms-auth)" >&2; exit 2 ;;
 esac
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 chmod 700 "$tmp"
 # Credentials go through files, never on the command line (visible in ps).
-printf '%s' "$OMS_LOCAL_USER_PASSWORD" > "$tmp/password"
-printf '%s' "$secret" > "$tmp/secret"
+case "$user" in
+  platform.admin|owner|manager|staff) printf '%s' "$OMS_LOCAL_USER_PASSWORD" > "$tmp/password" ;;
+  *)
+    if [[ "$client" != oms-auth ]]; then echo "get-token: $client takes the fixed local users only" >&2; exit 2; fi
+    IFS= read -rs -p "Password for $user: " pw < /dev/tty; echo >&2
+    printf '%s' "$pw" > "$tmp/password"; unset pw ;;
+esac
+
+if [[ "$client" == oms-auth ]]; then
+  printf '%s' "$OMS_AUTH_CLIENT_SECRET" > "$tmp/secret"
+  curl -sS --max-time 10 "$base/token" --data-urlencode grant_type=password --data-urlencode client_id=oms-auth \
+    --data-urlencode "client_secret@$tmp/secret" --data-urlencode "username=$user" \
+    --data-urlencode "password@$tmp/password" | python3 -c '
+import json, sys
+body = json.load(sys.stdin)
+if "access_token" not in body:
+    sys.exit("get-token: sign-in refused: %s" % body.get("error", "unknown error"))
+print(body["access_token"])'
+  exit 0
+fi
+
+redirect=http://localhost:8199/cb
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 verifier=$(openssl rand 48 | b64url)
@@ -71,7 +93,6 @@ if [[ -z "$code" ]]; then echo "get-token: no code in the redirect" >&2; exit 1;
 form=(--data-urlencode "grant_type=authorization_code" --data-urlencode "code=$code"
       --data-urlencode "redirect_uri=$redirect" --data-urlencode "client_id=$client"
       --data-urlencode "code_verifier=$verifier")
-if [[ -n "$secret" ]]; then form+=(--data-urlencode "client_secret@$tmp/secret"); fi
 c "$base/token" "${form[@]}" | python3 -c '
 import json, sys
 body = json.load(sys.stdin)

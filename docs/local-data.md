@@ -5,8 +5,8 @@
 | postgres | databases `store`, `inventory`, `cart`, `orders`, Debezium's replication slots (`debezium_store_v2_slot`, `debezium_inventory_slot`), the publications and the connectors' heartbeat tables (`store.debezium_heartbeat`, `inventory.debezium_heartbeat`) | named volume `postgres_data` |
 | zookeeper | Kafka cluster id, topic and broker metadata | named volumes `zookeeper_data`, `zookeeper_log` |
 | kafka | topics, consumer offsets, Kafka Connect's connector configs, offsets and status (`_connect_*`), Schema Registry's `_schemas` | named volume `kafka_data` |
-| redis | cache (append-only file); later the gateway's sessions, which hold users' tokens | named volume `redis_data` |
-| keycloak | the `oms` realm (clients, users, roles), the signing keys, sessions and login events (7 days), in an H2 file store | named volume `keycloak_data` |
+| redis | cache (append-only file); later the gateway's sessions and token sets (`spring:session:*`, `oms:gw:*`: these hold users' tokens) and auth-service's sign-in counters (`oms:auth:*`: no tokens) | named volume `redis_data` |
+| keycloak | the `oms` realm (clients, users, roles, group `staff`, admin permissions), the signing keys and sessions, in an H2 file store; no stored events | named volume `keycloak_data` |
 | kafka-connect, schemaregistry, kafka-ui | nothing of their own (state is in Kafka) | – |
 | localstack | S3 objects, SQS messages, EventBridge rules | **not kept** (see below) |
 
@@ -92,7 +92,7 @@ keeps its old log: always read it with `--since`, or an old "Kafka Connect start
 
 ## Keycloak
 
-The local identity provider (ADR 0008 in oms-workspace): `http://localhost:8180`, realm `oms`, bound to 127.0.0.1 only.
+The local identity provider (ADR 0008 and ADR 0009 in oms-workspace): `http://localhost:8180`, realm `oms`, bound to 127.0.0.1 only.
 Dev mode, no TLS, one node, known passwords: **local only**. Admin console `http://localhost:8180/admin` (master realm,
 the bootstrap admin from the secrets file).
 
@@ -101,24 +101,52 @@ the bootstrap admin from the secrets file).
 when a value is empty (`docker logs keycloak`).
 
 **What is in the realm** (`docker/keycloak/realm-oms.json`). Access tokens live 5 minutes and carry the user's `sub`,
-never merchant or store claims.
+never merchant or store claims. Staff sign in on OMS's own form through auth-service, never on Keycloak's pages (ADR
+0009): Keycloak's account pages (`account`, `account-console`) and the realm's own admin console
+(`security-admin-console`; the bootstrap admin uses the master realm's) are off, and so is the password grant on the
+built-in `admin-cli`. `oms-admin`'s sign-in page still accepts any user of the realm (open question 75).
 
 | Client | Kind | Token audience | Notes |
 |--------|------|----------------|-------|
-| `oms-gateway` | confidential, sign-in (authorization code) | `oms-api` | redirect `http://localhost:5173/auth/login/oauth2/code/oms`; no `email` claim, no roles |
-| `oms-admin` | public, PKCE S256 required | `oms-api` | redirect `http://localhost:8199/cb`; the only client whose tokens carry `platform-admin` (`realm_access.roles`) |
+| `oms-auth` | confidential, password grant only (auth-service's sign-in) | `oms-api` | scope `basic` only: `sub`, no name, email or roles |
+| `oms-auth-admin` | confidential, client credentials only (auth-service's admin calls) | the admin API (`kc-admin-api`) | no admin role; one fine-grained permission (below) |
+| `oms-gateway` | confidential, client credentials only (the gateway calling auth-service) | `oms-auth-internal` | never a user audience; no roles |
+| `oms-admin` | public, PKCE S256 required, Keycloak's sign-in page | `oms-api` | redirect `http://localhost:8199/cb`; the only client whose tokens carry `platform-admin` (`realm_access.roles`) |
 | `order-service`, `ops` | client credentials only | `oms-internal` | for `/internal/**` |
 
-Users (password `OMS_LOCAL_USER_PASSWORD`), with fixed ids, so their `sub` stays the same after a reset:
-`platform.admin` (`00000000-0000-4000-a000-000000000001`, role `platform-admin`), `owner` (`…0002`), `manager`
-(`…0003`), `staff` (`…0004`). Their memberships come from stores-service, not from Keycloak. Self-registration is off.
+**Rules in the realm** (BR-USR-09, BR-USR-10, BR-USR-12):
+- password policy `length(12) and maxLength(128) and notUsername and passwordHistory(3)`;
+- usernames: 3–64 characters `a-z 0-9 . _ -`, not `service-account-…` (user profile); email and names optional;
+  sign-in by email off;
+- after 30 failed sign-ins a temporary lock (60 s, growing to at most 300 s; never permanent; the quick-login check off);
+  a user already signed in keeps refreshing;
+- no stored events and no event log listener (a failed sign-in would log the username typed); the admin API's
+  `Password policy not met for user …` warning is kept at ERROR by `KC_LOG_LEVEL` in compose;
+- session idle 35 minutes (the gateway's 30-minute idle ends a session first), refresh tokens reusable.
 
-**Getting a token.** No client allows the password grant.
+**auth-service's admin right** (fine-grained admin permissions v2, client `admin-permissions`): `oms-auth-admin` may view
+and manage members of the group `staff` (fixed id `00000000-0000-4000-b000-000000000001`) and create users into it —
+nothing else. It cannot read or change a user outside `staff` (platform admins, service accounts), grant roles,
+impersonate, or read clients. **Never put a platform admin in `staff`, and remove a user from `staff` before granting
+`platform-admin`**; `smoke.sh` fails when the two overlap.
+
+Users (password `OMS_LOCAL_USER_PASSWORD`, at least 12 characters), with fixed ids, so their `sub` stays the same after a
+reset: `platform.admin` (`00000000-0000-4000-a000-000000000001`, role `platform-admin`, not in `staff`), `owner`
+(`…0002`), `manager` (`…0003`), `staff` (`…0004`), all three in `staff`. Their memberships come from stores-service, not
+from Keycloak. Self-registration on Keycloak's pages is off: new staff accounts are created by auth-service (sign-up
+on OMS's form, once built); until then make one in the admin console (master admin), into the `staff` group, with a
+password that meets the policy.
+
+**Getting a token.**
 
 ```bash
 cd docker
-# a user, through the real sign-in (authorization code + PKCE); prints only the access token
+# staff: the password grant on oms-auth, as auth-service does; prints only the access token
+TOKEN=$(./keycloak/get-token.sh oms-auth owner)
+# a platform admin, through Keycloak's sign-in page (authorization code + PKCE)
 TOKEN=$(./keycloak/get-token.sh oms-admin platform.admin)
+# another staff user: the password is asked on the terminal (never an argument or a variable)
+TOKEN=$(./keycloak/get-token.sh oms-auth some.handle)
 # a service token
 set -a; . keycloak/secrets/keycloak.env.example; [ -f keycloak/secrets/keycloak.env ] && . keycloak/secrets/keycloak.env; set +a
 # the secret goes in on stdin, not on curl's command line
@@ -126,8 +154,10 @@ TOKEN=$(printf '%s' "$OPS_CLIENT_SECRET" | curl -sS --max-time 10 localhost:8180
   -d grant_type=client_credentials -d client_id=ops --data-urlencode client_secret@- \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
 ```
-Never paste a token or a secret into a chat or a ticket. `./keycloak/smoke.sh` checks the realm and the
-`MerchantMemberChanged` topic and prints only decoded claims.
+An `oms-auth` token for `platform.admin` exists only here: auth-service refuses platform admins (BR-USR-13). Never paste
+a token or a secret into a chat or a ticket. `./keycloak/smoke.sh` checks the realm (clients, rules, the admin
+permission, lockout, the log) and the `MerchantMemberChanged` topic, prints only decoded claims and PASS/FAIL, and deletes
+the throwaway `smoke-…` users it creates; `SMOKE_DEBUG=1` also prints the admin API statuses.
 
 **The realm file is imported once**, when the realm does not exist yet (`Realm 'oms' already exists. Import skipped`
 in the log after that). A changed `realm-oms.json`, or a changed secret or password in `keycloak.env`, reaches the realm
@@ -143,11 +173,12 @@ docker compose up -d keycloak
 ./keycloak/smoke.sh
 ```
 The signing keys are new after a reset, so every issued token becomes invalid; once the gateway exists, also delete its
-sessions in Redis (`spring:session:*` keys), which hold the old tokens.
+sessions and token sets in Redis (`spring:session:*` and `oms:gw:*` keys), which hold the old tokens.
 
 Checks that change state, run by hand: restart without a reset (`docker compose restart keycloak`: the log says the import
 was skipped, `smoke.sh` still passes); an empty value (`OPS_CLIENT_SECRET=` in `keycloak.env`, then
-`docker compose up -d keycloak`: the container exits with code 1 and imports nothing; remove the line afterwards).
+`docker compose up -d keycloak`: the container exits with code 1 and imports nothing; remove the line afterwards); a
+local user password shorter than 12 characters (`OMS_LOCAL_USER_PASSWORD=short` in `keycloak.env`: the same).
 
 Use `localhost`, not `127.0.0.1`, in the browser: the redirects are registered for `localhost`. Browser cookies ignore
 ports, so every app on `localhost` shares one cookie space.
