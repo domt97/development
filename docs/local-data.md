@@ -115,14 +115,31 @@ built-in `admin-cli`. `oms-admin`'s sign-in page still accepts any user of the r
 | `order-service`, `ops` | client credentials only | `oms-internal` | for `/internal/**` |
 
 **Rules in the realm** (BR-USR-09, BR-USR-10, BR-USR-12):
-- password policy `length(12) and maxLength(128) and notUsername and passwordHistory(3)`;
+- password policy `length(12) and maxLength(128) and notUsername and passwordHistory(3) and passwordBlacklist(oms-common-passwords-v1.txt)`;
 - usernames: 3–64 characters `a-z 0-9 . _ -`, not `service-account-…` (user profile); email and names optional;
   sign-in by email off;
 - after 30 failed sign-ins a temporary lock (60 s, growing to at most 300 s; never permanent; the quick-login check off);
   a user already signed in keeps refreshing;
 - no stored events and no event log listener (a failed sign-in would log the username typed); the admin API's
   `Password policy not met for user …` warning is kept at ERROR by `KC_LOG_LEVEL` in compose;
-- session idle 35 minutes (the gateway's 30-minute idle ends a session first), refresh tokens reusable.
+- session idle 35 minutes (the gateway's 30-minute idle ends a session first);
+- refresh tokens rotate and are single-use (`revokeRefreshToken`, `refreshTokenMaxReuse: 0`; ADR 0009): each refresh
+  answers a new refresh token. Reusing a rotated-out one is refused with `invalid_grant` and kills that sign-in's
+  refresh chain: the newest refresh token is refused too, while Keycloak's user session stays for up to its idle timeout
+  with no refresh token able to use it (smoke K3; an access token already issued stays valid until it expires).
+  `/logout` with a refused token, the reused one (K3) or the newest one (K3b), then answers 204 and ends that session,
+  as it does for a token rotated out by an ordinary refresh (K4): this is how oms-gateway cleans up after a refused refresh. Two callers refreshing one
+  session at once therefore sign the user out: oms-gateway refreshes each session once at a time;
+- a list of common passwords (BR-USR-09, `passwordBlacklist(oms-common-passwords-v1.txt)`): refused on create and on
+  reset with `invalidPasswordBlacklistedMessage`, also in upper case (Keycloak compares in lower case). The file is
+  `docker/keycloak/password-blacklists/oms-common-passwords-v1.txt`, mounted read-only at `/opt/keycloak/blacklists`
+  (`KC_SPI_PASSWORD_POLICY__PASSWORD_BLACKLIST__BLACKLISTS_PATH`), outside `keycloak_data`; Keycloak does not start
+  without it. It is SecLists `Passwords/Common-Credentials/Pwdb_top-1000000.txt` (MIT licence, notice in
+  `LICENSE-SecLists` next to it), kept to printable ASCII entries of 12–128 characters, lower-cased and de-duplicated,
+  without `$hex[…]` entries (29,926 entries). Keycloak keeps a list in memory by file name, and
+  its Bloom filter refuses about 1 in 10,000 unlisted passwords by mistake. To change the list, use a new file name (`…-v2.txt`) in
+  all four places: the file, the realm's `passwordPolicy`, the compose guard and smoke E1; then reset the volume. No password used by the repos (the local users',
+  the smoke and IT passwords) may be on it.
 
 **auth-service's admin right** (fine-grained admin permissions v2, client `admin-permissions`): `oms-auth-admin` may view
 and manage members of the group `staff` (fixed id `00000000-0000-4000-b000-000000000001`) and create users into it —
@@ -178,7 +195,9 @@ sessions and token sets in Redis (`spring:session:*` and `oms:gw:*` keys), which
 Checks that change state, run by hand: restart without a reset (`docker compose restart keycloak`: the log says the import
 was skipped, `smoke.sh` still passes); an empty value (`OPS_CLIENT_SECRET=` in `keycloak.env`, then
 `docker compose up -d keycloak`: the container exits with code 1 and imports nothing; remove the line afterwards); a
-local user password shorter than 12 characters (`OMS_LOCAL_USER_PASSWORD=short` in `keycloak.env`: the same).
+local user password shorter than 12 characters (`OMS_LOCAL_USER_PASSWORD=short` in `keycloak.env`: the same); the
+list of common passwords missing (mount an empty directory at `/opt/keycloak/blacklists`, for example in a throwaway
+compose project: the container prints `…oms-common-passwords-v1.txt is missing or empty; not starting` and exits 1).
 
 Use `localhost`, not `127.0.0.1`, in the browser: the redirects are registered for `localhost`. Browser cookies ignore
 ports, so every app on `localhost` shares one cookie space.
