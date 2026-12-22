@@ -214,6 +214,10 @@ services:
       # The admin API logs "Password policy not met for user <handle>" (with a stack) at WARN on a refused sign-up or
       # reset: kept at ERROR so no handle reaches the log (BR-USR-12, open question 78). Events are off in the realm.
       KC_LOG_LEVEL: "info,org.keycloak.services.resources.admin:error"
+      # BR-USR-09's list of common passwords (realm policy passwordBlacklist(oms-common-passwords-v1.txt)), mounted
+      # read-only outside keycloak_data so a volume reset never loses it. Keycloak caches a list by file name: a changed
+      # list gets a new name (v2) in the file, the realm policy, the guard below and smoke E1 (docs/local-data.md).
+      KC_SPI_PASSWORD_POLICY__PASSWORD_BLACKLIST__BLACKLISTS_PATH: /opt/keycloak/blacklists
     # The guard stops the start when a value is empty: an import with an unresolved ${...} placeholder would be stored
     # in the volume and survive restarts.
     entrypoint: ["/bin/bash", "-c"]
@@ -227,6 +231,11 @@ services:
             exit 1
           fi
         done
+        # Without the list the realm's policy would fail every password check (BR-USR-09).
+        if [ ! -s /opt/keycloak/blacklists/oms-common-passwords-v1.txt ]; then
+          echo "keycloak: keycloak/password-blacklists/oms-common-passwords-v1.txt is missing or empty; not starting" >&2
+          exit 1
+        fi
         # The realm's password rule (BR-USR-09) applies to the fixed local users too.
         if [ "$${#OMS_LOCAL_USER_PASSWORD}" -lt 12 ]; then
           echo "keycloak: OMS_LOCAL_USER_PASSWORD is shorter than 12 characters; not starting" >&2
@@ -238,6 +247,7 @@ services:
     volumes:
       - keycloak_data:/opt/keycloak/data
       - ./keycloak/realm-oms.json:/opt/keycloak/data/import/realm-oms.json:ro
+      - ./keycloak/password-blacklists:/opt/keycloak/blacklists:ro
     healthcheck:
       # No curl in the image: bash builtins only.
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && IFS= read -r line <&3 && [[ $$line == *' 200 '* ]]"]

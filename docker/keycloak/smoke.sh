@@ -322,6 +322,78 @@ if aapi POST /users "{\"username\":\"$h\",\"enabled\":true,\"groups\":[\"/staff\
   check "A5 a user without a credential refused" test "$(password_grant oms-auth "$OMS_AUTH_CLIENT_SECRET" "$h" "$(newpw nc)" | field error)" = invalid_grant
 fi
 
+# K1 the list of common passwords (BR-USR-09, passwordBlacklist): refused on create and on reset; an unlisted one passes
+listed=password1234; printf '%s\n%s\n' "$listed" "$(printf '%s' "$listed" | tr a-z A-Z)" >> "$tmp/pwlist"
+blacklisted() { python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("error") == "invalidPasswordBlacklistedMessage" else 1)' "$tmp/body"; }
+h=smoke-$(rnd)
+check "K1 create with a listed password: 400" status_is 400 POST /users "{\"username\":\"$h\",\"enabled\":true,\"groups\":[\"/staff\"],\"credentials\":[{\"type\":\"password\",\"value\":\"$listed\",\"temporary\":false}]}"
+check "K1 create refused with invalidPasswordBlacklistedMessage" blacklisted
+if left=$(userid_by_name "$h"); then check "K1 no user left after the refused create" test -z "$left"; else fail "K1 look up the refused handle"; fi
+h=smoke-$(rnd); p=$(newpw k1)
+if uid=$(mkuser "$h" "$p"); then
+  pass "K1 control: an unlisted password is accepted on create"
+  check "K1 reset to a listed password: 400" status_is 400 PUT "/users/$uid/reset-password" "{\"type\":\"password\",\"value\":\"$listed\",\"temporary\":false}"
+  check "K1 reset refused with invalidPasswordBlacklistedMessage" blacklisted
+  check "K1 the old password still signs in" test -n "$(password_grant oms-auth "$OMS_AUTH_CLIENT_SECRET" "$h" "$p" | field access_token)"
+  up=$(printf '%s' "$listed" | tr a-z A-Z)
+  check "K1 reset to the listed password in upper case: 400" status_is 400 PUT "/users/$uid/reset-password" "{\"type\":\"password\",\"value\":\"$up\",\"temporary\":false}"
+  check "K1 upper case refused with invalidPasswordBlacklistedMessage" blacklisted
+else
+  fail "K1 create with an unlisted password"
+fi
+
+# K2..K4 refresh-token rotation (revokeRefreshToken, refreshTokenMaxReuse 0; ADR 0009)
+refresh() { # <file with the refresh token>; prints the token response body
+  c "$oidc/token" -d grant_type=refresh_token -d client_id=oms-auth --data-urlencode "client_secret@$(secret_file cs "$OMS_AUTH_CLIENT_SECRET")" --data-urlencode "refresh_token@$1"
+}
+sessions_of() { # <user id>; prints the number of the user's sessions, or nothing when the read fails
+  kcadm get "users/$1/sessions" -r oms 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))'
+}
+chain() { # <user> <password>: rt1 from a sign-in, rt2 from refreshing rt1, rt3 from refreshing rt2 (files in $tmp)
+  local v
+  v=$(password_grant oms-auth "$OMS_AUTH_CLIENT_SECRET" "$1" "$2" | field refresh_token); printf '%s' "$v" > "$tmp/rt1"
+  v=$(refresh "$tmp/rt1" | field refresh_token); printf '%s' "$v" > "$tmp/rt2"
+  v=$(refresh "$tmp/rt2" | field refresh_token); printf '%s' "$v" > "$tmp/rt3"
+}
+h=smoke-$(rnd); p=$(newpw k2)
+if uid=$(mkuser "$h" "$p"); then
+  chain "$h" "$p"
+  check "K2 each refresh answers a new refresh token" bash -c '[[ -s "$1" && -s "$2" && -s "$3" ]] && ! cmp -s "$1" "$2" && ! cmp -s "$2" "$3"' _ "$tmp/rt1" "$tmp/rt2" "$tmp/rt3"
+  check "K2 the rotated-out refresh token is refused (invalid_grant)" test "$(refresh "$tmp/rt1" | field error)" = invalid_grant
+  check "K3 after that reuse the newest refresh token is refused too" test "$(refresh "$tmp/rt3" | field error)" = invalid_grant
+  check "K3 the user session stays after the reuse (1 session)" test "$(sessions_of "$uid")" = 1
+  # The gateway's clean-up after a refused refresh: /logout with the refused (reused) token ends that leftover session.
+  st=$(c -o /dev/null -w '%{http_code}' "$oidc/logout" -d client_id=oms-auth --data-urlencode "client_secret@$(secret_file cs "$OMS_AUTH_CLIENT_SECRET")" --data-urlencode "refresh_token@$tmp/rt1")
+  check "K3 /logout with the refused token after the chain died: 204" test "$st" = 204
+  check "K3 the user has no session left after that /logout" test "$(sessions_of "$uid")" = 0
+else
+  fail "K2 create"
+fi
+# K3b a copy reused an old token: the holder of the newest (now refused) token signs the session out with it
+h=smoke-$(rnd); p=$(newpw k3b)
+if uid=$(mkuser "$h" "$p"); then
+  chain "$h" "$p"
+  check "K3b the reuse of a rotated-out token is refused" test "$(refresh "$tmp/rt1" | field error)" = invalid_grant
+  check "K3b the newest refresh token is refused after it" test "$(refresh "$tmp/rt3" | field error)" = invalid_grant
+  check "K3b control: the user session stays (1 session)" test "$(sessions_of "$uid")" = 1
+  st=$(c -o /dev/null -w '%{http_code}' "$oidc/logout" -d client_id=oms-auth --data-urlencode "client_secret@$(secret_file cs "$OMS_AUTH_CLIENT_SECRET")" --data-urlencode "refresh_token@$tmp/rt3")
+  check "K3b /logout with the newest (refused) token: 204" test "$st" = 204
+  check "K3b the user has no session left" test "$(sessions_of "$uid")" = 0
+else
+  fail "K3b create"
+fi
+h=smoke-$(rnd); p=$(newpw k4)
+if uid=$(mkuser "$h" "$p"); then
+  chain "$h" "$p"
+  check "K4 control: the user has a session" test "$(sessions_of "$uid")" = 1
+  st=$(c -o /dev/null -w '%{http_code}' "$oidc/logout" -d client_id=oms-auth --data-urlencode "client_secret@$(secret_file cs "$OMS_AUTH_CLIENT_SECRET")" --data-urlencode "refresh_token@$tmp/rt1")
+  check "K4 /logout with a rotated-out refresh token: 204" test "$st" = 204
+  check "K4 the newest refresh token is refused after it" test "$(refresh "$tmp/rt3" | field error)" = invalid_grant
+  check "K4 the user has no session left" test "$(sessions_of "$uid")" = 0
+else
+  fail "K4 create"
+fi
+
 # A3 a user with a one-time-code credential cannot sign in with the password alone (until codes exist, BR-USR-11)
 h=totp-$(rnd); p=$(newpw a3)
 printf '%s' "{\"ifResourceExists\":\"FAIL\",\"users\":[{\"username\":\"$h\",\"enabled\":true,\"groups\":[\"/staff\"],\"credentials\":[{\"type\":\"password\",\"value\":\"$p\",\"temporary\":false},{\"type\":\"otp\",\"userLabel\":\"smoke\",\"secretData\":\"{\\\"value\\\":\\\"JBSWY3DPEHPK3PXP\\\"}\",\"credentialData\":\"{\\\"subType\\\":\\\"totp\\\",\\\"digits\\\":6,\\\"counter\\\":0,\\\"period\\\":30,\\\"algorithm\\\":\\\"HmacSHA1\\\"}\"}]}]}" > "$tmp/pi"
@@ -379,15 +451,16 @@ fi
 
 # E1 the realm as configured (read back after an import)
 kcadm get realms/oms 2>/dev/null > "$tmp/realm.json"
-check "E1 realm settings (events off, brute force, password rule, no email sign-in, idle 2100, FGAP v2)" python3 -c '
+check "E1 realm settings (events off, brute force, password rule and list, no email sign-in, idle 2100, rotation, FGAP v2)" python3 -c '
 import json, sys
 r = json.load(open(sys.argv[1]))
 want = {"eventsEnabled": False, "eventsListeners": [], "adminEventsEnabled": False, "bruteForceProtected": True,
         "bruteForceStrategy": "MULTIPLE", "permanentLockout": False, "failureFactor": 30, "waitIncrementSeconds": 60,
         "maxFailureWaitSeconds": 300, "maxDeltaTimeSeconds": 900, "quickLoginCheckMilliSeconds": 0,
         "minimumQuickLoginWaitSeconds": 0, "loginWithEmailAllowed": False, "registrationAllowed": False,
-        "ssoSessionIdleTimeout": 2100, "revokeRefreshToken": False, "adminPermissionsEnabled": True,
-        "passwordPolicy": "length(12) and maxLength(128) and notUsername and passwordHistory(3)"}
+        "ssoSessionIdleTimeout": 2100, "revokeRefreshToken": True, "refreshTokenMaxReuse": 0,
+        "adminPermissionsEnabled": True,
+        "passwordPolicy": "length(12) and maxLength(128) and notUsername and passwordHistory(3) and passwordBlacklist(oms-common-passwords-v1.txt)"}
 bad = {k: r.get(k) for k, v in want.items() if r.get(k) != v}
 print("     differs:", bad, file=sys.stderr) if bad else None
 sys.exit(1 if bad else 0)' "$tmp/realm.json"
