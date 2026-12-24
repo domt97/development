@@ -6,12 +6,13 @@
 # run it once from docker/:   docker exec -i postgres bash -s < postgres/init/01-databases.sh
 #
 # Database per service (workspace system rule 1): store = stores-service, inventory = inventory-service,
-# cart = cart-service, orders = order-service ("order" is a reserved word in SQL). Each service creates its own
-# schema and tables with Flyway; its Debezium connector setup comes with the service (docs/connectors.md).
+# cart = cart-service, orders = order-service ("order" is a reserved word in SQL), customer = customer-service (no
+# connector: it publishes no events yet, ADR 0010 in oms-workspace). Each service creates its own schema and tables with
+# Flyway; its Debezium connector setup comes with the service (docs/connectors.md).
 set -euo pipefail
 
 # Fixed names, interpolated into the SQL below: keep them plain lower-case identifiers.
-DATABASES=(store inventory cart orders)
+DATABASES=(store inventory cart orders customer)
 
 for db in "${DATABASES[@]}"; do
   # CREATE DATABASE has no IF NOT EXISTS and cannot run inside a transaction: build it with \gexec, no -1.

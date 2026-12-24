@@ -9,8 +9,8 @@ resources are defined today.
 
 | Path | Contains |
 |------|----------|
-| `docker/docker-compose.yml` | Kafka + Zookeeper, Kafka UI (8080), Schema Registry (9085), Kafka Connect with Debezium (9084), Postgres 16 (5432, DBs `store`, `inventory`, `cart`, `orders`), Redis (6379), Keycloak (8180, 127.0.0.1 only), LocalStack |
-| `docker/postgres/init/01-databases.sh` | Creates the service databases (`store`, `inventory`, `cart`, `orders`) on a fresh volume; idempotent, run it by hand on an existing one |
+| `docker/docker-compose.yml` | Kafka + Zookeeper, Kafka UI (8080), Schema Registry (9085), Kafka Connect with Debezium (9084), Postgres 16 (5432, DBs `store`, `inventory`, `cart`, `orders`, `customer`), Redis (6379), Keycloak (8180, 127.0.0.1 only), LocalStack |
+| `docker/postgres/init/01-databases.sh` | Creates the service databases (`store`, `inventory`, `cart`, `orders`, `customer`) on a fresh volume; idempotent, run it by hand on an existing one |
 | `docker/kafka/create-topics.sh` | Message topics with their partition count and config: stock commands and replies (ADR 0006), checkout (ADR 0007), `ProductCreated` / `ProductUpdated`, the compacted `MerchantMemberChanged` (ADR 0008); not the DLTs (services) or Debezium heartbeat topics |
 | `docker/keycloak/realm-oms.json` | Keycloak realm `oms` (ADR 0008, ADR 0009): clients `oms-auth`, `oms-auth-admin`, `oms-gateway`, `oms-admin`, `order-service`, `ops`; role `platform-admin`; group `staff`; the admin permission of `oms-auth-admin` (staff only); password policy with the common-password list, brute force, single-use refresh tokens, user profile; four local users with fixed ids |
 | `docker/keycloak/get-token.sh`, `smoke.sh` | A user's access token (`oms-auth` password grant for staff, `oms-admin` PKCE for platform admins); the realm and topic checks |
@@ -57,7 +57,7 @@ in `docs/local-data.md`, *Keycloak* (restart, an empty value, reset). Say plainl
 
 - Secrets: only `docker/kafka-connect/secrets/*.example` and `docker/keycloak/secrets/*.example` are committed. Never commit a
   filled-in secrets file. The Keycloak example holds working **local-only** values; never reuse them elsewhere.
-- One Postgres server holds every service database (`store`, `inventory`, `cart`, `orders`), so they share one WAL: a stopped or idle connector keeps WAL from being
+- One Postgres server holds every service database (`store`, `inventory`, `cart`, `orders`, `customer`), so they share one WAL: a stopped or idle connector keeps WAL from being
   removed and can fill the disk (`docs/connectors.md`, *WAL, replication slots and the heartbeat*).
 - `store.debezium_heartbeat`, `inventory.debezium_heartbeat` and `orders.debezium_heartbeat` are created by the SQL scripts here, not by the
   services' Flyway migrations.
