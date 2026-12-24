@@ -454,7 +454,8 @@ privileges as `inventory-outbox-cdc` above, with schema `orders`.
 
 order-service's PlaceCheckout listener is off by default (placement is not built yet). Turn it on for this check only,
 send a checkout for a merchant that does not exist (stores-service answers 404, so the reply is `INVALID_REQUEST` and
-no test data is created anywhere), and read the reply. From `docker/`, with stores-service running:
+no test data is created anywhere), and read the reply. order-service gets its own token from Keycloak for that call:
+without Keycloak the reply is `STORE_UNAVAILABLE`. From `docker/`, with Keycloak and stores-service running:
 
 ```bash
 # order-service with the listener on (from repos/order-service): PLACE_CHECKOUT_ENABLED=true ./gradlew bootRun --args='--spring.profiles.active=localdev'
