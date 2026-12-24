@@ -2,7 +2,7 @@
 
 | Service | Data | Where it is kept |
 |---------|------|------------------|
-| postgres | databases `store`, `inventory`, `cart`, `orders`, Debezium's replication slots (`debezium_store_v2_slot`, `debezium_inventory_slot`), the publications and the connectors' heartbeat tables (`store.debezium_heartbeat`, `inventory.debezium_heartbeat`) | named volume `postgres_data` |
+| postgres | databases `store`, `inventory`, `cart`, `orders`, `customer`, Debezium's replication slots (`debezium_store_v2_slot`, `debezium_inventory_slot`, `debezium_orders_slot`), the publications and the connectors' heartbeat tables (`store.debezium_heartbeat`, `inventory.debezium_heartbeat`, `orders.debezium_heartbeat`) | named volume `postgres_data` |
 | zookeeper | Kafka cluster id, topic and broker metadata | named volumes `zookeeper_data`, `zookeeper_log` |
 | kafka | topics, consumer offsets, Kafka Connect's connector configs, offsets and status (`_connect_*`), Schema Registry's `_schemas` | named volume `kafka_data` |
 | redis | cache (append-only file); later the gateway's sessions and token sets (`spring:session:*`, `oms:gw:*`: these hold users' tokens) and auth-service's sign-in counters (`oms:auth:*`: no tokens) | named volume `redis_data` |

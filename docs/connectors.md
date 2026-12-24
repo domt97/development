@@ -41,8 +41,8 @@ An **LSN** (log sequence number) is a position in the WAL, e.g. `0/11EBA780`. Th
 
 **The big picture first.**
 - **One WAL per Postgres server.** The WAL (write-ahead log, `pg_wal/`) is the server's journal of every change, for
-  every database on it. Locally one `postgres` container holds the databases `store`, `inventory`, `cart` and `orders`,
-  so all write to the same WAL. Postgres uses it for crash recovery, replicas, point-in-time restore, and logical decoding (Debezium).
+  every database on it. Locally one `postgres` container holds the databases `store`, `inventory`, `cart`, `orders`
+  and `customer`, so all write to the same WAL. Postgres uses it for crash recovery, replicas, point-in-time restore, and logical decoding (Debezium).
 - **Many slots, each with its own positions.** A server can have several replication slots (`max_replication_slots`, 10
   in `docker-compose.yml`), one per reader. Locally there are three: `debezium_store_v2_slot` (DB `store`),
   `debezium_inventory_slot` (DB `inventory`) and `debezium_orders_slot` (DB `orders`); cart-service will add one with
@@ -113,14 +113,14 @@ The connectors' configs, offsets and status live in Kafka topics (`_connect_*`, 
 them. Run from `docker/`, in this order:
 
 ```bash
-# 0. the databases store, inventory, cart and orders. A fresh postgres_data volume creates them by itself
+# 0. the databases store, inventory, cart, orders and customer. A fresh postgres_data volume creates them by itself
 #    (postgres/init/01-databases.sh); for an existing volume run it once (idempotent):
 docker exec -i postgres bash -s < postgres/init/01-databases.sh
 # 1. topics with their partitions, before anything can auto-create them (idempotent). Before the services: their
 #    listeners subscribe at start-up, and a subscription auto-creates a missing topic with 1 partition.
 ./kafka/create-topics.sh
 # 2. stores-service (Flyway V9 or later), inventory-service (Flyway V5) and order-service (Flyway V1) started once.
-# 3. publications + heartbeat tables (once per database; idempotent, refuse before V9 / V5;
+# 3. publications + heartbeat tables (once per database that has a connector; idempotent, refuse before V9 / V5;
 #    why the heartbeat: "WAL, replication slots and the heartbeat" above)
 docker exec -i postgres psql -1 -v ON_ERROR_STOP=1 -U postgres -d store -f - < kafka-connect/sql/store-outbox-cdc.sql
 docker exec -i postgres psql -1 -v ON_ERROR_STOP=1 -U postgres -d inventory -f - < kafka-connect/sql/inventory-outbox-cdc.sql
