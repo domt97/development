@@ -24,7 +24,7 @@ docker compose up -d --force-recreate kafka-connect
 
 | Connector | Database / table | Slot | Publication | Topics |
 |-----------|------------------|------|-------------|--------|
-| `postgres-cdc` | `store.outbox_events` (stores-service) + `store.debezium_heartbeat` | `debezium_store_v2_slot` | `debezium_store_v2_publication` (`sql/store-outbox-cdc.sql`, insert-only; first created by Debezium's former `filtered` autocreate) | `ProductCreated`, `ProductUpdated` (pre-created; older stacks: *Recreate ProductCreated / ProductUpdated* below); `MerchantMemberChanged` (pre-created, compacted; stores-service does not write it yet) |
+| `postgres-cdc` | `store.outbox_events` (stores-service) + `store.debezium_heartbeat` | `debezium_store_v2_slot` | `debezium_store_v2_publication` (`sql/store-outbox-cdc.sql`, insert-only; first created by Debezium's former `filtered` autocreate) | `ProductCreated`, `ProductUpdated` (pre-created; older stacks: *Recreate ProductCreated / ProductUpdated* below); `MerchantMemberChanged` (pre-created, compacted) |
 | `inventory-outbox-cdc` | `inventory.outbox_events` (inventory-service V5) + `inventory.debezium_heartbeat` | `debezium_inventory_slot` | `debezium_inventory_publication` (`sql/inventory-outbox-cdc.sql`, insert-only) | the stock replies of ADR 0006 (pre-created) |
 | `order-outbox-cdc` | `orders.outbox_events` (order-service V1) + `orders.debezium_heartbeat` | `debezium_orders_slot` | `debezium_orders_publication` (`sql/order-outbox-cdc.sql`, insert-only) | `CheckoutRejected` today; `CheckoutPlaced` and the stock commands later (pre-created) |
 
@@ -253,6 +253,13 @@ The inventory runbook below applies with `store` / `debezium_store_v2_slot` / `d
   created_at BETWEEN …`). A plain re-save publishes nothing when nothing changed (stores-service skips an unchanged
   update), so give each product a real change and revert it: two `ProductUpdated` with higher versions; inventory applies
   the newer one and creates missing rows from a `ProductUpdated`, which also covers a lost `ProductCreated`.
+- **The same gap loses `MerchantMemberChanged`**: a removed member can keep access in order-service and inventory-service.
+  Always republish the memberships after a lost or recreated slot, once the connector runs again: `POST
+  /v1/store/admin/merchant-members/republish` on stores-service (8048, never through the gateway) with a platform admin's
+  token (`local-data.md`), first with `{}`, then with `{"after": "<nextCursor>"}` until `busy` is false and `nextCursor` is
+  null. `busy` true: wait a moment and call again with the same `after`, or with `{}` if `nextCursor` is null. On a 401 the
+  token has ended (5 min): get a new one and go on from the last `nextCursor`. It sends every membership again with a
+  higher version; repeating it is harmless.
 
 ### First application (postgres-cdc, insert-only + heartbeat)
 
