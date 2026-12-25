@@ -112,7 +112,7 @@ built-in `admin-cli`. `oms-admin`'s sign-in page still accepts any user of the r
 | `oms-auth-admin` | confidential, client credentials only (auth-service's admin calls) | the admin API (`kc-admin-api`) | no admin role; one fine-grained permission (below) |
 | `oms-gateway` | confidential, client credentials only (the gateway calling auth-service) | `oms-auth-internal` | never a user audience; no roles |
 | `oms-admin` | public, PKCE S256 required, Keycloak's sign-in page | `oms-api` | redirect `http://localhost:8199/cb`; the only client whose tokens carry `platform-admin` (`realm_access.roles`) |
-| `order-service`, `ops` | client credentials only | `oms-internal` | for `/internal/**` |
+| `order-service`, `cart-service`, `ops` | client credentials only | `oms-internal` | for `/internal/**`; each called service names the clients it accepts |
 
 **Rules in the realm** (BR-USR-09, BR-USR-10, BR-USR-12):
 - password policy `length(12) and maxLength(128) and notUsername and passwordHistory(3) and passwordBlacklist(oms-common-passwords-v1.txt)`;
@@ -178,7 +178,18 @@ the throwaway `smoke-…` users it creates; `SMOKE_DEBUG=1` also prints the admi
 
 **The realm file is imported once**, when the realm does not exist yet (`Realm 'oms' already exists. Import skipped`
 in the log after that). A changed `realm-oms.json`, or a changed secret or password in `keycloak.env`, reaches the realm
-only after a reset; the bootstrap admin is the one value outside the realm. Reset:
+only after a reset; the bootstrap admin is the one value outside the realm.
+
+**A new service client without a reset** (after pulling a realm file with a client your realm does not have, for example
+`cart-service`): keeps your users and signing keys, and needs no restart. Only for clients that use nothing but client
+credentials. A client that exists already is left as it is: a changed secret still needs the reset below.
+
+```bash
+cd docker
+./keycloak/add-client.sh cart-service
+```
+
+Reset:
 
 ```bash
 cd docker

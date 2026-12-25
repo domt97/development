@@ -139,6 +139,7 @@ check "S2 container healthy" test "$(docker inspect -f '{{if .State.Health}}{{.S
 
 # S3, S4 service clients: client credentials, one audience, no roles, no refresh token
 for spec in "order-service:oms-internal:$ORDER_SERVICE_CLIENT_SECRET" "ops:oms-internal:$OPS_CLIENT_SECRET" \
+            "cart-service:oms-internal:$CART_SERVICE_CLIENT_SECRET" \
             "oms-gateway:oms-auth-internal:$OMS_GATEWAY_CLIENT_SECRET"; do
   cid=${spec%%:*}; rest=${spec#*:}; aud=${rest%%:*}
   if t=$(service_token "$cid" "${rest#*:}") && [[ -n "$t" ]]; then
@@ -150,6 +151,7 @@ for spec in "order-service:oms-internal:$ORDER_SERVICE_CLIENT_SECRET" "ops:oms-i
 done
 gw_token=$(service_token oms-gateway "$OMS_GATEWAY_CLIENT_SECRET") || gw_token=
 os_token=$(service_token order-service "$ORDER_SERVICE_CLIENT_SECRET") || os_token=
+cs_token=$(service_token cart-service "$CART_SERVICE_CLIENT_SECRET") || cs_token=
 
 # S5 platform admins through Keycloak's own page (oms-admin, PKCE)
 t=$("$here/get-token.sh" oms-admin platform.admin) || t=
@@ -259,7 +261,7 @@ else
 fi
 check "A10 list clients refused" status_is 403 GET "/clients?max=1"
 check "A10 update the realm refused" status_is 403 PUT "" '{"bruteForceProtected":false}'
-for pair in "oms-gateway:$gw_token" "order-service:$os_token"; do
+for pair in "oms-gateway:$gw_token" "order-service:$os_token" "cart-service:$cs_token"; do
   t=${pair#*:}
   check "N1 ${pair%%:*} reads platform.admin: refused" bash -c '[[ "$1" == 401 || "$1" == 403 ]]' _ "$(tapi "$t" GET "/users/$pa")"
   check "N1 ${pair%%:*} resets platform.admin's password: refused" bash -c '[[ "$1" == 401 || "$1" == 403 ]]' _ "$(tapi "$t" PUT "/users/$pa/reset-password" '{"type":"password","value":"never-applied-pw-1","temporary":false}')"

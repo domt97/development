@@ -8,7 +8,7 @@
 #   user:   platform.admin | owner | manager | staff (password OMS_LOCAL_USER_PASSWORD from the secrets files),
 #           or any other user (oms-auth only): the password is asked on the terminal, never taken from an argument
 #           or a variable (shell history)
-# Service clients (order-service, ops, oms-gateway, oms-auth-admin) use client credentials instead: docs/local-data.md.
+# Service clients (order-service, cart-service, ops, oms-gateway, oms-auth-admin) use client credentials instead: docs/local-data.md.
 #
 # It reads the login form of the pinned Keycloak version (docker-compose.yml); re-check it on an image bump.
 set -euo pipefail

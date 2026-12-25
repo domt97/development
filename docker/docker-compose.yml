@@ -199,7 +199,8 @@ services:
 
   # Identity provider (ADR 0008 in oms-workspace). Dev mode with its own H2 store in keycloak_data, not a database in
   # the shared Postgres. LOCAL ONLY: no TLS, single node, known passwords; bound to 127.0.0.1. The realm file is
-  # imported once, when the realm does not exist yet: to apply a change, reset the volume (docs/local-data.md).
+  # imported once, when the realm does not exist yet: to apply a change, reset the volume, or add a new service client
+  # with keycloak/add-client.sh (docs/local-data.md).
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
     container_name: keycloak
@@ -224,8 +225,8 @@ services:
     command:
       - |
         for v in KC_BOOTSTRAP_ADMIN_USERNAME KC_BOOTSTRAP_ADMIN_PASSWORD OMS_GATEWAY_CLIENT_SECRET \
-                 ORDER_SERVICE_CLIENT_SECRET OPS_CLIENT_SECRET OMS_AUTH_CLIENT_SECRET OMS_AUTH_ADMIN_CLIENT_SECRET \
-                 OMS_LOCAL_USER_PASSWORD; do
+                 ORDER_SERVICE_CLIENT_SECRET CART_SERVICE_CLIENT_SECRET OPS_CLIENT_SECRET OMS_AUTH_CLIENT_SECRET \
+                 OMS_AUTH_ADMIN_CLIENT_SECRET OMS_LOCAL_USER_PASSWORD; do
           if [ -z "$${!v:-}" ]; then
             echo "keycloak: $$v is empty (docker/keycloak/secrets/keycloak.env*); not starting" >&2
             exit 1
