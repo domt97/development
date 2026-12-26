@@ -15,7 +15,8 @@ or `docker volume rm` deletes them (Compose prefixes them with the project name,
 
 ## Resetting
 
-Stop everything that talks to Kafka **first** (`docker compose down`, and stores-service / inventory-service). A client
+Stop everything that talks to Kafka **first** (`docker compose down`, and stores-service / inventory-service;
+`./apps.sh down` first for what runs in Docker, `local-apps.md`, or the network cannot be removed). A client
 that keeps running while Kafka is replaced still uses the old cluster's metadata and writes to the new one: Kafka then
 auto-creates Kafka Connect's and Schema Registry's internal topics with defaults (1 partition, `cleanup.policy=delete`),
 and Kafka Connect refuses to start (see *Kafka Connect exits after a Kafka reset* below).
@@ -38,7 +39,7 @@ and Kafka Connect refuses to start (see *Kafka Connect exits after a Kafka reset
   ```
   Then start stores-service and inventory-service. Postgres keeps the slot, so nothing is published twice and nothing
   written meanwhile is lost (`docs/connectors.md`, *First setup, and after a Kafka reset*).
-- **Everything:** stop the services, `docker compose down -v`, then `docker compose up -d` (the empty volume creates
+- **Everything:** stop the services (`./apps.sh down` for those in Docker), `docker compose down -v`, then `docker compose up -d` (the empty volume creates
   the databases again, `postgres/init/01-databases.sh`), Terraform in `infra/local`, and the connectors' first setup
   (`docs/connectors.md`: topics first, then start stores-service and inventory-service once, both publication SQL files,
   register). Keycloak starts over too: the realm is imported again, with new signing keys (*Keycloak* below).
@@ -51,7 +52,7 @@ recreates only `kafka` and `zookeeper`, and the still-running `kafka-connect` br
 
 ```bash
 cd docker
-# stop stores-service and inventory-service too
+# stop stores-service and inventory-service too (in Docker: ./apps.sh down)
 docker compose down --remove-orphans
 docker compose up -d
 docker logs --since 3m kafka-connect 2>&1 | grep -E "Kafka Connect started|ERROR"
@@ -225,7 +226,8 @@ After pulling a change to the LocalStack environment or the Terraform provider p
 **Product import files** (BR-CAT-16, BR-CAT-17) live in `localdev-store-products` at `{merchantId}/{storeId}/imports/{fileName}`.
 
 - **From the browser.** oms-web (origins in `web_origins`, default `http://localhost:5173` and `http://127.0.0.1:5173`)
-  uploads straight to `http://localhost:4566/localdev-store-products/…` with a presigned PUT from stores-service. Compose
+  uploads straight to `http://localhost:4566/localdev-store-products/…` with a presigned PUT from stores-service (from its
+  container the host is `localhost.localstack.cloud`, the same LocalStack: `local-apps.md`). Compose
   sets `S3_SKIP_SIGNATURE_VALIDATION=0`, so LocalStack checks those URLs as AWS does: a wrong size, content type or tag,
   another key, a changed or expired URL → 403. Without it LocalStack accepts any presigned request.
 - **By hand.** Ordinary aws CLI requests are not signature-checked locally (the keys are not checked), but the CLI needs
