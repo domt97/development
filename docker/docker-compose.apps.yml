@@ -1,0 +1,42 @@
+# The OMS services as containers, next to the infrastructure of docker-compose.yml. LOCAL ONLY. Start it with ./apps.sh
+# (docs/local-apps.md). Its own compose project: stopping it never touches Kafka, Postgres or Keycloak.
+name: oms-apps
+
+services:
+  stores-service:
+    # The repo's Dockerfile copies the jar that apps.sh has built.
+    build: ${OMS_REPOS:-../..}/stores-service
+    image: oms/stores-service:local
+    container_name: stores-service
+    environment:
+      SPRING_PROFILES_ACTIVE: localdev
+      # Inside a container localhost is the container itself: every address is a container name.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/store?currentSchema=store
+      SPRING_FLYWAY_URL: jdbc:postgresql://postgres:5432/store?currentSchema=store
+      # Only the keys are fetched from here; the issuer stays http://localhost:8180, as written in every token.
+      OMS_SECURITY_JWK_SET_URI: http://keycloak:8080/realms/oms/protocol/openid-connect/certs
+      # Part of the upload links, which the browser opens too: a name that is this Mac for both. In the browser it is
+      # public DNS for 127.0.0.1, in the container the entry below.
+      AWS_ENDPOINT: http://localhost.localstack.cloud:4566
+    extra_hosts:
+      - "localhost.localstack.cloud:host-gateway"
+    ports:
+      - "127.0.0.1:8048:8048"
+      - "127.0.0.1:9048:9048"
+    # 60 % of it is heap (the Dockerfile), enough for two Excel imports at once.
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:9048/actuator/health"]
+      interval: 5s
+      # With the database down the health check itself waits up to 20 s for a connection.
+      timeout: 25s
+      retries: 12
+      # Failures in this time do not count: a long migration, or many services starting at once.
+      start_period: 120s
+    networks: [infra]
+
+networks:
+  # The network docker-compose.yml creates; "docker" is that project's folder name.
+  infra:
+    external: true
+    name: ${OMS_INFRA_NETWORK:-docker_default}
