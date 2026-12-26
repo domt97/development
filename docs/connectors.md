@@ -459,13 +459,15 @@ privileges as `inventory-outbox-cdc` above, with schema `orders`.
 
 ### Verify order-outbox-cdc
 
-order-service's PlaceCheckout listener is off by default (placement is not built yet). Turn it on for this check only,
+order-service's PlaceCheckout listener is off by default (until the go-live gates, ADR 0007). Turn it on for this check only,
 send a checkout for a merchant that does not exist (stores-service answers 404, so the reply is `INVALID_REQUEST` and
 no test data is created anywhere), and read the reply. order-service gets its own token from Keycloak for that call:
 without Keycloak the reply is `STORE_UNAVAILABLE`. From `docker/`, with Keycloak and stores-service running:
 
 ```bash
-# order-service with the listener on (from repos/order-service): PLACE_CHECKOUT_ENABLED=true ./gradlew bootRun --args='--spring.profiles.active=localdev'
+# order-service with the listener on (from repos/order-service): PLACE_CHECKOUT_ENABLED=true ./gradlew bootRun --args='--spring.profiles.active=localdev,mock-delivery'
+# (without mock-delivery there is no delivery partner, and with the listener on it does not start; if order-service runs in
+# Docker, `docker stop order-service` first)
 CART=$(uuidgen | tr A-Z a-z); RID=verify-order-outbox-1
 MSG=$(python3 -c "
 import json,uuid,datetime
@@ -484,7 +486,7 @@ docker exec -e JMX_PORT= -e KAFKA_JMX_OPTS= kafka kafka-console-consumer --boots
 docker exec postgres psql -U postgres -d orders -tAc "SELECT status FROM orders.checkouts WHERE cart_id = '$CART'"   # REJECTED
 ```
 
-Then stop order-service and start it again without `PLACE_CHECKOUT_ENABLED`.
+Then stop order-service and start it again without `PLACE_CHECKOUT_ENABLED` and `mock-delivery`.
 
 ### First application
 
