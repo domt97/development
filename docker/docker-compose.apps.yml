@@ -1,20 +1,36 @@
-# The OMS services as containers, next to the infrastructure of docker-compose.yml. LOCAL ONLY. Start it with ./apps.sh
-# (docs/local-apps.md). Its own compose project: stopping it never touches Kafka, Postgres or Keycloak.
+# The OMS backend services as containers, next to the infrastructure of docker-compose.yml. LOCAL ONLY. Start it with
+# ./apps.sh (docs/local-apps.md). Its own compose project: stopping it never touches Kafka, Postgres or Keycloak.
+#
+# Inside a container localhost is the container itself: every address is a container name. The *_HOST variables are set by
+# apps.sh for a service that runs outside Docker (in the IDE). A *_CLIENT_SECRET without a value is passed on only when it is
+# set (apps.sh takes it from keycloak.env); otherwise the localdev default applies. Each repo's Dockerfile copies the jar apps.sh has built.
 name: oms-apps
+
+x-service: &service
+  networks: [infra]
+  # At most this long to shut down in order before Docker kills the process (Docker's default can be as short as 1 s).
+  stop_grace_period: 60s
+
+x-health: &health
+  interval: 5s
+  # With the database down the health check itself waits up to 20 s for a connection.
+  timeout: 25s
+  retries: 12
+  # Failures in this time do not count: a long migration, or all services starting at once.
+  start_period: 120s
 
 services:
   stores-service:
-    # The repo's Dockerfile copies the jar that apps.sh has built.
+    <<: *service
     build: ${OMS_REPOS:-../..}/stores-service
     image: oms/stores-service:local
     container_name: stores-service
     environment:
       SPRING_PROFILES_ACTIVE: localdev
-      # Inside a container localhost is the container itself: every address is a container name.
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/store?currentSchema=store
       SPRING_FLYWAY_URL: jdbc:postgresql://postgres:5432/store?currentSchema=store
       # Only the keys are fetched from here; the issuer stays http://localhost:8180, as written in every token.
-      OMS_SECURITY_JWK_SET_URI: http://keycloak:8080/realms/oms/protocol/openid-connect/certs
+      OMS_SECURITY_JWK_SET_URI: &jwks http://keycloak:8080/realms/oms/protocol/openid-connect/certs
       # Part of the upload links, which the browser opens too: a name that is this Mac for both. In the browser it is
       # public DNS for 127.0.0.1, in the container the entry below.
       AWS_ENDPOINT: http://localhost.localstack.cloud:4566
@@ -23,17 +39,137 @@ services:
     ports:
       - "127.0.0.1:8048:8048"
       - "127.0.0.1:9048:9048"
-    # 60 % of it is heap (the Dockerfile), enough for two Excel imports at once.
+    # 60 % of it is heap (the Dockerfiles), enough for two Excel imports at once.
     mem_limit: 768m
     healthcheck:
+      <<: *health
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:9048/actuator/health"]
-      interval: 5s
-      # With the database down the health check itself waits up to 20 s for a connection.
-      timeout: 25s
-      retries: 12
-      # Failures in this time do not count: a long migration, or many services starting at once.
-      start_period: 120s
-    networks: [infra]
+
+  inventory-service:
+    <<: *service
+    build: ${OMS_REPOS:-../..}/inventory-service
+    image: oms/inventory-service:local
+    container_name: inventory-service
+    environment:
+      SPRING_PROFILES_ACTIVE: localdev
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/inventory?currentSchema=inventory
+      SPRING_FLYWAY_URL: jdbc:postgresql://postgres:5432/inventory?currentSchema=inventory
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      # The queue of the expiry tick, and oms-core's own AWS clients.
+      SPRING_CLOUD_AWS_ENDPOINT: http://localstack:4566
+      AWS_ENDPOINT: http://localstack:4566
+      OMS_SECURITY_JWK_SET_URI: *jwks
+    ports:
+      - "127.0.0.1:8058:8058"
+      - "127.0.0.1:9058:9058"
+    mem_limit: 512m
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:9058/actuator/health"]
+
+  order-service:
+    <<: *service
+    build: ${OMS_REPOS:-../..}/order-service
+    image: oms/order-service:local
+    container_name: order-service
+    environment:
+      SPRING_PROFILES_ACTIVE: localdev
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orders?currentSchema=orders
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      OMS_SECURITY_JWK_SET_URI: *jwks
+      APP_CLIENTS_SERVICE_TOKEN_URI: &token http://keycloak:8080/realms/oms/protocol/openid-connect/token
+      STORES_SERVICE_URL: http://${STORES_SERVICE_HOST:-stores-service}:8048
+      ORDER_SERVICE_CLIENT_SECRET:
+    ports:
+      - "127.0.0.1:8068:8068"
+      - "127.0.0.1:9068:9068"
+    mem_limit: 512m
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:9068/actuator/health"]
+
+  customer-service:
+    <<: *service
+    build: ${OMS_REPOS:-../..}/customer-service
+    image: oms/customer-service:local
+    container_name: customer-service
+    environment:
+      SPRING_PROFILES_ACTIVE: localdev
+      DB_URL: jdbc:postgresql://postgres:5432/customer?currentSchema=customer
+      OMS_SECURITY_JWK_SET_URI: *jwks
+    ports:
+      - "127.0.0.1:8098:8098"
+      - "127.0.0.1:9098:9098"
+    mem_limit: 512m
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:9098/actuator/health"]
+
+  cart-service:
+    <<: *service
+    build: ${OMS_REPOS:-../..}/cart-service
+    image: oms/cart-service:local
+    container_name: cart-service
+    environment:
+      SPRING_PROFILES_ACTIVE: localdev
+      DB_URL: jdbc:postgresql://postgres:5432/cart?currentSchema=cart
+      OMS_SECURITY_JWK_SET_URI: *jwks
+      # Named after the properties: application-localdev.yaml has literals here, which the usual variables do not change.
+      APP_CLIENTS_SERVICE_TOKEN_URI: *token
+      APP_CLIENTS_STORES_BASE_URL: http://${STORES_SERVICE_HOST:-stores-service}:8048
+      APP_CLIENTS_INVENTORY_BASE_URL: http://${INVENTORY_SERVICE_HOST:-inventory-service}:8058
+      CART_SERVICE_CLIENT_SECRET:
+    ports:
+      - "127.0.0.1:8108:8108"
+      - "127.0.0.1:9108:9108"
+    mem_limit: 512m
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:9108/actuator/health"]
+
+  auth-service:
+    <<: *service
+    build: ${OMS_REPOS:-../..}/auth-service
+    image: oms/auth-service:local
+    container_name: auth-service
+    environment:
+      SPRING_PROFILES_ACTIVE: localdev
+      REDIS_HOST: redis
+      APP_KEYCLOAK_BASE_URL: http://keycloak:8080
+      OMS_AUTH_CLIENT_SECRET:
+      OMS_AUTH_ADMIN_CLIENT_SECRET:
+      OMS_SECURITY_JWK_SET_URI: *jwks
+    ports:
+      - "127.0.0.1:8088:8088"
+      - "127.0.0.1:9088:9088"
+    mem_limit: 512m
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:9088/actuator/health"]
+
+  oms-gateway:
+    <<: *service
+    build: ${OMS_REPOS:-../..}/oms-gateway
+    image: oms/oms-gateway:local
+    container_name: oms-gateway
+    environment:
+      SPRING_PROFILES_ACTIVE: localdev
+      REDIS_HOST: redis
+      KEYCLOAK_BASE_URL: http://keycloak:8080
+      OMS_GATEWAY_CLIENT_SECRET:
+      AUTH_SERVICE_URL: http://${AUTH_SERVICE_HOST:-auth-service}:8088
+      STORES_SERVICE_URL: http://${STORES_SERVICE_HOST:-stores-service}:8048
+      INVENTORY_SERVICE_URL: http://${INVENTORY_SERVICE_HOST:-inventory-service}:8058
+      ORDER_SERVICE_URL: http://${ORDER_SERVICE_HOST:-order-service}:8068
+      CUSTOMER_SERVICE_URL: http://${CUSTOMER_SERVICE_HOST:-customer-service}:8098
+      CART_SERVICE_URL: http://${CART_SERVICE_HOST:-cart-service}:8108
+    ports:
+      - "127.0.0.1:8078:8078"
+      - "127.0.0.1:9078:9078"
+    mem_limit: 512m
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:9078/actuator/health"]
 
 networks:
   # The network docker-compose.yml creates; "docker" is that project's folder name.

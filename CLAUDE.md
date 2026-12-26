@@ -10,7 +10,7 @@ resources are defined today.
 | Path | Contains |
 |------|----------|
 | `docker/docker-compose.yml` | Kafka + Zookeeper, Kafka UI (8080), Schema Registry (9085), Kafka Connect with Debezium (9084), Postgres 16 (5432, DBs `store`, `inventory`, `cart`, `orders`, `customer`), Redis (6379), Keycloak (8180, 127.0.0.1 only), LocalStack |
-| `docker/docker-compose.apps.yml`, `docker/apps.sh` | The OMS services as containers (stores-service so far), a compose project of their own: `docs/local-apps.md` |
+| `docker/docker-compose.apps.yml`, `docker/apps.sh` | The OMS backend services as containers, a compose project of their own: `docs/local-apps.md` |
 | `docker/postgres/init/01-databases.sh` | Creates the service databases (`store`, `inventory`, `cart`, `orders`, `customer`) on a fresh volume; idempotent, run it by hand on an existing one |
 | `docker/kafka/create-topics.sh` | Message topics with their partition count and config: stock commands and replies (ADR 0006), checkout (ADR 0007), `ProductCreated` / `ProductUpdated`, the compacted `MerchantMemberChanged` (ADR 0008); not the DLTs (services) or Debezium heartbeat topics |
 | `docker/keycloak/realm-oms.json` | Keycloak realm `oms` (ADR 0008, ADR 0009): clients `oms-auth`, `oms-auth-admin`, `oms-gateway`, `oms-admin`, `order-service`, `cart-service`, `ops`; role `platform-admin`; group `staff`; the admin permission of `oms-auth-admin` (staff only); password policy with the common-password list, brute force, single-use refresh tokens, user profile; four local users with fixed ids |
@@ -41,7 +41,8 @@ Read the matching section of `docs/connectors.md` or `docs/local-data.md` first;
 5. **A service in Docker**: a Java 17 service gets a `Dockerfile` and `.dockerignore` like stores-service's; then its entry in `docker-compose.apps.yml`
    and in `SERVICES` of `apps.sh`, and the table in `docs/local-apps.md`. A literal in its `application-localdev.yaml` is overridden only by the
    variable named after the property (`app.clients.stores.base-url` → `APP_CLIENTS_STORES_BASE_URL`), not by the one in `application.yaml`.
-   oms-gateway (Java 21, a newer Spring Boot) and oms-web (no jar; needs its own proxy on port 5173) need another Dockerfile, and oms-web a change in `apps.sh`.
+   Java 21 with Spring Boot 4: like oms-gateway's. A service others call gets a `<NAME>_HOST` in their addresses (for one that runs in the IDE).
+   oms-web is not there: it has no jar and needs its own proxy on port 5173, so another Dockerfile and a change in `apps.sh`.
 6. **Docs**: a changed step, port or resource name is updated in `docs/` here in the same PR, and in
    `oms-workspace/architecture/` (`system-overview.md`, `integration.md`) when another repo depends on it.
 
