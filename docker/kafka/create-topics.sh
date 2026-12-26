@@ -19,10 +19,10 @@ TOPICS=(
   # replies (inventory-service outbox, connector inventory-outbox-cdc)
   StockReserved StockReservationRejected StockReservationConfirmed StockReservationConfirmationFailed
   StockReservationReleased StockReservationExpired
-  # commands (order-service outbox; its connector is not built yet)
+  # commands (order-service outbox, connector order-outbox-cdc)
   ReserveStock ConfirmStockReservation ReleaseStockReservation
-  # checkout (ADR 0007), key cartId: command from cart-service's outbox, replies from order-service's outbox
-  # (their connectors come with those services)
+  # checkout (ADR 0007), key cartId: command from cart-service's outbox (connector cart-outbox-cdc), replies from
+  # order-service's outbox (connector order-outbox-cdc)
   PlaceCheckout CheckoutPlaced CheckoutRejected
   # catalog, key productId (stores-service outbox, connector postgres-cdc). Older stacks have them auto-created with
   # 1 partition: recreate them once (docs/connectors.md, *Recreate ProductCreated / ProductUpdated*).

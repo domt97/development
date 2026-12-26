@@ -26,10 +26,11 @@ docker compose up -d --force-recreate kafka-connect
 |-----------|------------------|------|-------------|--------|
 | `postgres-cdc` | `store.outbox_events` (stores-service) + `store.debezium_heartbeat` | `debezium_store_v2_slot` | `debezium_store_v2_publication` (`sql/store-outbox-cdc.sql`, insert-only; first created by Debezium's former `filtered` autocreate) | `ProductCreated`, `ProductUpdated` (pre-created; older stacks: *Recreate ProductCreated / ProductUpdated* below); `MerchantMemberChanged` (pre-created, compacted) |
 | `inventory-outbox-cdc` | `inventory.outbox_events` (inventory-service V5) + `inventory.debezium_heartbeat` | `debezium_inventory_slot` | `debezium_inventory_publication` (`sql/inventory-outbox-cdc.sql`, insert-only) | the stock replies of ADR 0006 (pre-created) |
-| `order-outbox-cdc` | `orders.outbox_events` (order-service V1) + `orders.debezium_heartbeat` | `debezium_orders_slot` | `debezium_orders_publication` (`sql/order-outbox-cdc.sql`, insert-only) | `CheckoutRejected` today; `CheckoutPlaced` and the stock commands later (pre-created) |
+| `order-outbox-cdc` | `orders.outbox_events` (order-service V1) + `orders.debezium_heartbeat` | `debezium_orders_slot` | `debezium_orders_publication` (`sql/order-outbox-cdc.sql`, insert-only) | `CheckoutPlaced`, `CheckoutRejected` and the stock commands `ReserveStock`, `ConfirmStockReservation`, `ReleaseStockReservation` (pre-created) |
+| `cart-outbox-cdc` | `cart.outbox_events` (cart-service V2) + `cart.debezium_heartbeat` | `debezium_cart_slot` | `debezium_cart_publication` (`sql/cart-outbox-cdc.sql`, insert-only) | `PlaceCheckout` (pre-created); cart-service does not write it yet |
 
-All three services insert each outbox row with `id` = the payload `eventId` and **delete it in the same transaction**
-(inventory-service since inventory-service#40, stores-service since stores-service#59): the
+Every service with an outbox inserts each row with `id` = the payload `eventId` and **deletes it in the same transaction**
+(cart-service writes no row yet): the
 tables are always empty, the INSERT reaches Kafka only through the WAL, and the insert-only publications never send the
 DELETEs (`tombstones.on.delete=false` and the EventRouter, which ignores DELETE operations on an outbox, are the second
 and third guard). Consequence: a lost or recreated slot loses the events of the gap for good (runbooks below).
@@ -44,9 +45,9 @@ An **LSN** (log sequence number) is a position in the WAL, e.g. `0/11EBA780`. Th
   every database on it. Locally one `postgres` container holds the databases `store`, `inventory`, `cart`, `orders`
   and `customer`, so all write to the same WAL. Postgres uses it for crash recovery, replicas, point-in-time restore, and logical decoding (Debezium).
 - **Many slots, each with its own positions.** A server can have several replication slots (`max_replication_slots`, 10
-  in `docker-compose.yml`), one per reader. Locally there are three: `debezium_store_v2_slot` (DB `store`),
-  `debezium_inventory_slot` (DB `inventory`) and `debezium_orders_slot` (DB `orders`); cart-service will add one with
-  its connector (four on one WAL; one idle slot keeps the WAL of the whole server), and a physical replica configured with
+  in `docker-compose.yml`), one per reader. Locally there are four: `debezium_store_v2_slot` (DB `store`),
+  `debezium_inventory_slot` (DB `inventory`), `debezium_orders_slot` (DB `orders`) and `debezium_cart_slot` (DB `cart`),
+  all on one WAL: one idle slot keeps the WAL of the whole server. A physical replica configured with
   `primary_slot_name` would add another.
   A logical slot has two positions:
   - `confirmed_flush_lsn`: what its reader reported as done ("done up to X", sent over its replication connection).
@@ -119,12 +120,14 @@ docker exec -i postgres bash -s < postgres/init/01-databases.sh
 # 1. topics with their partitions, before anything can auto-create them (idempotent). Before the services: their
 #    listeners subscribe at start-up, and a subscription auto-creates a missing topic with 1 partition.
 ./kafka/create-topics.sh
-# 2. stores-service (Flyway V9 or later), inventory-service (Flyway V5) and order-service (Flyway V1) started once.
-# 3. publications + heartbeat tables (once per database that has a connector; idempotent, refuse before V9 / V5;
+# 2. stores-service (Flyway V9 or later), inventory-service (Flyway V5), order-service (Flyway V1) and
+#    cart-service (Flyway V2) started once.
+# 3. publications + heartbeat tables (once per database that has a connector; idempotent; each refuses before the version in 2;
 #    why the heartbeat: "WAL, replication slots and the heartbeat" above)
 docker exec -i postgres psql -1 -v ON_ERROR_STOP=1 -U postgres -d store -f - < kafka-connect/sql/store-outbox-cdc.sql
 docker exec -i postgres psql -1 -v ON_ERROR_STOP=1 -U postgres -d inventory -f - < kafka-connect/sql/inventory-outbox-cdc.sql
 docker exec -i postgres psql -1 -v ON_ERROR_STOP=1 -U postgres -d orders -f - < kafka-connect/sql/order-outbox-cdc.sql
+docker exec -i postgres psql -1 -v ON_ERROR_STOP=1 -U postgres -d cart -f - < kafka-connect/sql/cart-outbox-cdc.sql
 # 4. connectors (every one is attempted; exits non-zero if any is not RUNNING or its publication has the wrong shape)
 # an empty list means nothing is registered yet
 curl -s localhost:9084/connectors
@@ -133,7 +136,7 @@ curl -s localhost:9084/connectors
 
 After a **Kafka reset** only steps 1 and 4 are needed (Postgres keeps the slots, the publications and the tables):
 step 1 **before** step 4 and before the services reconnect, otherwise a subscription or the first event (a stock reply, `ProductCreated`, `ProductUpdated`, a checkout
-message) re-creates its topic with 1 partition. The connector of cart-service is added with that service; dead-letter topics (`<topic>.DLT`) are created by the consuming service, not by `create-topics.sh`.
+message) re-creates its topic with 1 partition. Dead-letter topics (`<topic>.DLT`) are created by the consuming service, not by `create-topics.sh`.
 
 Then **Verify**. `snapshot.mode=never`: the connector never re-reads the table, it only streams the WAL from its
 replication slot:
@@ -158,8 +161,8 @@ only**, in this order so that no event is lost. From `docker/`:
    `inventory-product-updated` (`ProductUpdated`):
    `docker exec -e JMX_PORT= -e KAFKA_JMX_OPTS= kafka kafka-consumer-groups --bootstrap-server kafka:29092 --describe --group product-consumer`
    (and the same for `inventory-product-updated`).
-4. Stop inventory-service and Kafka Connect (`docker compose stop kafka-connect`; this also pauses
-   `inventory-outbox-cdc`, which is harmless while inventory is stopped).
+4. Stop inventory-service and Kafka Connect (`docker compose stop kafka-connect`; this stops every
+   connector, their slots keep the events).
 5. Delete both topics
    (`docker exec -e JMX_PORT= -e KAFKA_JMX_OPTS= kafka kafka-topics --bootstrap-server kafka:29092 --delete --topic ProductCreated`,
    the same for `ProductUpdated`) and wait a few seconds (the deletion is asynchronous).
@@ -184,7 +187,7 @@ insert-only publication from `kafka-connect/sql/store-outbox-cdc.sql` (`publicat
 heartbeat every 60 s into `store.debezium_heartbeat` (dropped by the `Filter` before the EventRouter; Debezium's own
 records go to `__debezium-heartbeat.store`, auto-created with 1 partition), `snapshot.mode=never`.
 
-**No `topic.creation` here** (unlike `inventory-outbox-cdc` and `order-outbox-cdc`): a topic missing when its first
+**No `topic.creation` here** (unlike the other three connectors): a topic missing when its first
 event arrives is auto-created by the broker with 1 partition and `cleanup.policy=delete`. So `./kafka/create-topics.sh`
 creates every topic this connector writes, before stores-service and before any listener of them starts.
 `MerchantMemberChanged` (store membership snapshots, ADR 0008 in oms-workspace) needs no connector change: it routes like
@@ -316,7 +319,7 @@ inventory-service writes each stock reply to `inventory.outbox_events` with `id`
 the row in the same transaction** (oms-workspace ADR 0006): the table is always empty and the INSERT reaches
 Kafka only through the WAL. Same EventRouter settings as `postgres-cdc` (topic = `event_type`, key = `aggregate_id`
 = orderId, header `id` = `eventId`, header `correlationContext`). The settings below (insert-only publication,
-heartbeat, privileges) are shared by both connectors; specific to inventory are the pre-created topics:
+heartbeat, privileges) are shared by all four connectors; specific to inventory are the pre-created topics:
 
 - **Insert-only publication**, created by `kafka-connect/sql/inventory-outbox-cdc.sql` (`publication.autocreate.mode:
   disabled`): pgoutput never sends the DELETEs, so no delete event reaches the EventRouter and no tombstone can be
@@ -413,7 +416,7 @@ The two verify records stay in `StockReservationExpired` for 14 days with unknow
   the old settings), as `sql/store-outbox-cdc.sql` does for the store publication.
   Never delete the connector (offsets). To drop DB `inventory`, drop the slot first (Postgres refuses otherwise). The
   slot is in use while Kafka Connect runs (pausing the connector keeps the connection), so stop Connect first:
-  `docker compose stop kafka-connect` (this also pauses `postgres-cdc`; its slot keeps stores-service's events), then
+  `docker compose stop kafka-connect` (this stops every connector; their slots keep the events), then
   `docker exec -it postgres psql -U postgres -d inventory -c "SELECT pg_drop_replication_slot('debezium_inventory_slot');"`.
   Recreate the database, redo the first setup (inventory-service, SQL), then `docker compose start kafka-connect`:
   the connector creates a new slot (replies written meanwhile are not published).
@@ -443,8 +446,8 @@ failing heartbeat query (runbook), and the behaviour after a Kafka or Connect re
 ## `order-outbox-cdc` (order-service outbox, ADR 0007)
 
 order-service writes each checkout reply to `orders.outbox_events` with `id` = the payload `eventId` and **deletes the
-row in the same transaction**, like the other two services. Same EventRouter settings (topic = `event_type`, key =
-`aggregate_id` = cartId for checkout replies, header `id` = `eventId`, header `correlationContext`), insert-only
+row in the same transaction**, like the other services. Same EventRouter settings (topic = `event_type`, key =
+`aggregate_id` = cartId for checkout replies, orderId for stock commands, header `id` = `eventId`, header `correlationContext`), insert-only
 publication, heartbeat (`orders.debezium_heartbeat`, every 60 s, pruned to one hour, dropped by the `Filter`) and
 privileges as `inventory-outbox-cdc` above, with schema `orders`.
 
@@ -452,9 +455,9 @@ privileges as `inventory-outbox-cdc` above, with schema `orders`.
   `flyway_schema_history` row with `version = '1'`). order-service has no `baseline-on-migrate`, but Flyway creates
   schema `orders` and its history table at the first start, before any migration: the history table alone proves
   nothing.
-- **Topics** `CheckoutRejected`, `CheckoutPlaced` (and later the stock commands) are pre-created by
+- **Topics** `CheckoutRejected`, `CheckoutPlaced` and the stock commands are pre-created by
   `kafka/create-topics.sh`. `PlaceCheckout.DLT` is created by order-service when its listener is on.
-- The outbox has a scope column for the customer (checkout replies) and one for the merchant (stock commands, later);
+- The outbox has a scope column for the customer (checkout replies) and one for the merchant (stock commands);
   neither is published.
 
 ### Verify order-outbox-cdc
@@ -500,3 +503,79 @@ went to `PlaceCheckout.DLT` and the phone was in no log line. The guard refused 
 table but no V1 (temporary container). **Not tested:** `register-connectors.sh` itself for this connector (the running
 stack mounts its secrets from another checkout), and the behaviour after a Kafka or Connect restart.
 
+## `cart-outbox-cdc` (cart-service outbox, ADR 0011)
+
+cart-service will write the command `PlaceCheckout` to `cart.outbox_events` with `id` = the payload `eventId` and delete
+the row in the same transaction, like the other services. **It writes nothing yet**: the connector is set up first,
+because a row written before its slot exists is never published. So the cart's checkout may be switched on only where
+this connector is registered and its Verify has passed. Same EventRouter settings (topic = `event_type`, key =
+`aggregate_id` = cartId, header `id` = `eventId`, header `correlationContext`), insert-only publication, heartbeat
+(`cart.debezium_heartbeat`, every 60 s, pruned to one hour, dropped by the `Filter`) and privileges as
+`inventory-outbox-cdc` above, with schema `cart`. The runbook of `inventory-outbox-cdc` applies too, with `cart` /
+`debezium_cart_slot` / `debezium_cart_publication`.
+
+- **Guard**: `kafka-connect/sql/cart-outbox-cdc.sql` refuses to run until cart-service's Flyway **V2** is applied: the
+  outbox comes with V2, so a cart database at V1 is refused too ("start the current cart-service once").
+- **Topic** `PlaceCheckout` is pre-created by `kafka/create-topics.sh`.
+- **Personal data**: `PlaceCheckout` carries the customer's name, phone, address and notes through the WAL, this
+  connector and the topic (oms-workspace open questions 59 and 71). Never print a real record of it into a ticket or a chat.
+- The column `customer_id` (the row's scope) is not published.
+
+### Verify cart-outbox-cdc
+
+No service writes to this outbox yet, so one row is inserted and deleted by hand, in one transaction. Its type is
+`VerifyCartOutbox`, **never `PlaceCheckout`**: a made-up `PlaceCheckout` would stay in the real topic for 14 days, and
+order-service would read it as soon as its listener is on. From `docker/`, in bash or zsh:
+
+```bash
+offsets() { docker exec -e JMX_PORT= -e KAFKA_JMX_OPTS= kafka kafka-run-class kafka.tools.GetOffsetShell \
+  --bootstrap-server kafka:29092 --topic VerifyCartOutbox 2>/dev/null | awk -F: '{s+=$3} END {print s+0}'; }
+uuid() { uuidgen | tr A-Z a-z; }
+BEFORE=$(offsets); EVENT=$(uuid); CART=$(uuid)
+docker exec -i postgres psql -1 -v ON_ERROR_STOP=1 -v event="$EVENT" -v customer="$(uuid)" -v cart="$CART" \
+  -U postgres -d cart -f - <<'SQL'
+INSERT INTO cart.outbox_events (id, customer_id, aggregate_type, aggregate_id, event_type, payload, correlation_context, created_at)
+VALUES (:'event', :'customer', 'Cart', :'cart', 'VerifyCartOutbox',
+        jsonb_build_object('eventId', :'event', 'eventType', 'VerifyCartOutbox'),
+        '{"requestId": "verify-cart-outbox-1"}', now());
+DELETE FROM cart.outbox_events WHERE id = :'event';
+SQL
+sleep 5
+# 1: exactly one record more (no tombstone, no delete event)
+echo $(( $(offsets) - BEFORE ))
+# one record: key = $CART, headers id = $EVENT and correlationContext with verify-cart-outbox-1
+docker exec -e JMX_PORT= -e KAFKA_JMX_OPTS= kafka kafka-console-consumer --bootstrap-server kafka:29092 --topic VerifyCartOutbox \
+  --from-beginning --timeout-ms 8000 --property print.key=true --property print.headers=true 2>/dev/null | grep "$CART"
+# 0
+docker exec postgres psql -U postgres -d cart -tAc "SELECT count(*) FROM cart.outbox_events"
+# connector and task RUNNING
+curl -s localhost:9084/connectors/cart-outbox-cdc/status
+```
+
+Then the heartbeat, as in *Verify inventory-outbox-cdc* f, with DB and schema `cart` and slot `debezium_cart_slot`.
+
+A difference of 2 right after Connect or Postgres was restarted is not a broken connector: Debezium sends again what it had
+not yet confirmed (the same `id` twice; every consumer has to be idempotent). Run the block again and expect 1.
+
+**Leave the topic `VerifyCartOutbox` alone.** Connect creates it, its records go after 14 days, and no service reads it.
+Do not delete it, or any topic, while Connect runs: a row sent right after a delete can be lost without an error (below).
+
+### First application
+
+2026-12-26, in a throwaway stack of its own, **not in the local stack** (same images: Debezium 2.2.1 on cp-kafka-connect 7.3.0,
+Postgres 16; the real files of this repo, cart-service's and order-service's migrations run by Flyway):
+
+- Guard: refused an empty database and one at V1, nothing left behind; at V2 it created everything, a second run changed nothing.
+- `register-connectors.sh cart-outbox-cdc` refused without the publication; after the SQL `RUNNING`, also when run again. Without
+  an argument it also reported the two connectors whose databases were missing, and exited with an error.
+- Verify as above: difference **1**, key, both headers and the JSON as in a record of `order-outbox-cdc`; outbox empty; no topic
+  `cart.cart.debezium_heartbeat`.
+- Heartbeat only, no row: the slot passed `L` within about 2.5 minutes; a row of `debezium_heartbeat` older than one hour was gone.
+- Connect stopped, Postgres recreated, a row written, Connect started (*Changing a Postgres setting* in `local-data.md`): the row
+  arrived. It arrived a second time when Postgres was recreated 15 seconds later while Connect ran.
+- Kafka stopped for about 12 seconds while a row was written: the row arrived once, the task stayed `RUNNING`.
+- A marker text in the payload was in no line of the Connect or Postgres log and in no task trace, also after these interruptions.
+- Topic deleted while Connect ran, then rows sent at once: Connect made the topic again, with 1 partition instead of 6, and one of
+  seven rows never showed up in it, while connector and task stayed `RUNNING`.
+
+**Not tested:** a `PlaceCheckout` written by cart-service itself, and a failing heartbeat query.
