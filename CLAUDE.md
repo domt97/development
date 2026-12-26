@@ -17,12 +17,12 @@ resources are defined today.
 | `docker/keycloak/get-token.sh`, `smoke.sh`, `add-client.sh` | A user's access token (`oms-auth` password grant for staff, `oms-admin` PKCE for platform admins); the realm and topic checks; a new service client into an existing realm |
 | `docker/keycloak/password-blacklists/oms-common-passwords-v1.txt` | BR-USR-09's list of common passwords (the realm's `passwordBlacklist`), mounted read-only into Keycloak; source and how to change it: `docs/local-data.md`, *Keycloak* |
 | `docker/keycloak/secrets/keycloak.env.example` | Keycloak's local secrets and passwords (committed, local only); `keycloak.env` overrides it |
-| `docker/kafka-connect/connectors/*.json` | Connector configs: `postgres-cdc` (stores-service outbox), `inventory-outbox-cdc`, `order-outbox-cdc` |
+| `docker/kafka-connect/connectors/*.json` | Connector configs: `postgres-cdc` (stores-service outbox), `inventory-outbox-cdc`, `order-outbox-cdc`, `cart-outbox-cdc` |
 | `docker/kafka-connect/sql/*.sql` | Publications and heartbeat tables per database |
 | `docker/kafka-connect/register-connectors.sh` | Applies every connector config and waits until it is RUNNING |
 | `docker/infra/local/*.tf` | Terraform for LocalStack: S3 bucket (with browser-upload CORS and a lifecycle rule for uploaded import files), SQS queue, EventBridge rule and target |
 | `docs/connectors.md` | Connector setup, WAL and replication slots, verify steps, runbooks, how to change a connector |
-| `docs/local-data.md` | What survives a restart, how to reset, recovering Kafka Connect, Keycloak (tokens, reset) |
+| `docs/local-data.md` | What survives a restart, how to reset, changing a Postgres setting, recovering Kafka Connect, Keycloak (tokens, reset) |
 
 ## Changing things — checklist
 
@@ -36,7 +36,7 @@ Read the matching section of `docs/connectors.md` or `docs/local-data.md` first;
    step of that connector.
 3. **New AWS resource**: Terraform in `docker/infra/local`, with its dead-letter queue when it is a queue (the existing
    `reservation_expire_queue` has none yet). Then the service config that uses it. LocalStack keeps nothing: after it restarts, `terraform apply` again.
-4. **Compose change** (image version, port, volume): check `docs/local-data.md`; a renamed or removed volume loses
+4. **Compose change** (image version, port, volume, a Postgres setting): check `docs/local-data.md`; a renamed or removed volume loses
    Kafka offsets, connector state or the Postgres replication slots.
 5. **A service in Docker**: a Java 17 service gets a `Dockerfile` and `.dockerignore` like stores-service's; then its entry in `docker-compose.apps.yml`
    and in `SERVICES` of `apps.sh`, and the table in `docs/local-apps.md`. A literal in its `application-localdev.yaml` is overridden only by the
@@ -65,7 +65,7 @@ in `docs/local-data.md`, *Keycloak* (restart, an empty value, reset). Say plainl
   filled-in secrets file. The Keycloak example holds working **local-only** values; never reuse them elsewhere.
 - One Postgres server holds every service database (`store`, `inventory`, `cart`, `orders`, `customer`), so they share one WAL: a stopped or idle connector keeps WAL from being
   removed and can fill the disk (`docs/connectors.md`, *WAL, replication slots and the heartbeat*).
-- `store.debezium_heartbeat`, `inventory.debezium_heartbeat` and `orders.debezium_heartbeat` are created by the SQL scripts here, not by the
+- `store.`, `inventory.`, `orders.` and `cart.debezium_heartbeat` are created by the SQL scripts here, not by the
   services' Flyway migrations.
 - Topic sizes here (6 partitions, 14 days, the compaction settings of `MerchantMemberChanged`) are local values, not production sizing.
 - Keycloak imports `realm-oms.json` only when the realm does not exist: a changed realm file or a changed secret needs a

@@ -2,7 +2,7 @@
 
 | Service | Data | Where it is kept |
 |---------|------|------------------|
-| postgres | databases `store`, `inventory`, `cart`, `orders`, `customer`, Debezium's replication slots (`debezium_store_v2_slot`, `debezium_inventory_slot`, `debezium_orders_slot`), the publications and the connectors' heartbeat tables (`store.debezium_heartbeat`, `inventory.debezium_heartbeat`, `orders.debezium_heartbeat`) | named volume `postgres_data` |
+| postgres | databases `store`, `inventory`, `cart`, `orders`, `customer`, Debezium's replication slots (`debezium_store_v2_slot`, `debezium_inventory_slot`, `debezium_orders_slot`, `debezium_cart_slot`), the publications and the connectors' heartbeat tables (`store.debezium_heartbeat`, `inventory.debezium_heartbeat`, `orders.debezium_heartbeat`, `cart.debezium_heartbeat`) | named volume `postgres_data` |
 | zookeeper | Kafka cluster id, topic and broker metadata | named volumes `zookeeper_data`, `zookeeper_log` |
 | kafka | topics, consumer offsets, Kafka Connect's connector configs, offsets and status (`_connect_*`), Schema Registry's `_schemas` | named volume `kafka_data` |
 | redis | cache (append-only file); later the gateway's sessions and token sets (`spring:session:*`, `oms:gw:*`: these hold users' tokens) and auth-service's sign-in counters (`oms:auth:*`: no tokens) | named volume `redis_data` |
@@ -15,7 +15,7 @@ or `docker volume rm` deletes them (Compose prefixes them with the project name,
 
 ## Resetting
 
-Stop everything that talks to Kafka **first** (`docker compose down`, and stores-service / inventory-service;
+Stop everything that talks to Kafka **first** (`docker compose down`, and the services;
 `./apps.sh down` first for what runs in Docker, `local-apps.md`, or the network cannot be removed). A client
 that keeps running while Kafka is replaced still uses the old cluster's metadata and writes to the new one: Kafka then
 auto-creates Kafka Connect's and Schema Registry's internal topics with defaults (1 partition, `cleanup.policy=delete`),
@@ -37,12 +37,43 @@ and Kafka Connect refuses to start (see *Kafka Connect exits after a Kafka reset
   # the new Kafka has no connector
   ./kafka-connect/register-connectors.sh
   ```
-  Then start stores-service and inventory-service. Postgres keeps the slot, so nothing is published twice and nothing
+  Then start the services. Postgres keeps the slots, so nothing is published twice and nothing
   written meanwhile is lost (`docs/connectors.md`, *First setup, and after a Kafka reset*).
 - **Everything:** stop the services (`./apps.sh down` for those in Docker), `docker compose down -v`, then `docker compose up -d` (the empty volume creates
   the databases again, `postgres/init/01-databases.sh`), Terraform in `infra/local`, and the connectors' first setup
-  (`docs/connectors.md`: topics first, then start stores-service and inventory-service once, both publication SQL files,
+  (`docs/connectors.md`: topics first, then start stores-, inventory-, order- and cart-service once, the four publication SQL files,
   register). Keycloak starts over too: the realm is imported again, with new signing keys (*Keycloak* below).
+
+## Changing a Postgres setting
+
+The settings are in `docker-compose.yml`, in the `command` of `postgres` (`max_connections`, `wal_level`, …). A changed one needs a new
+container; the data, the slots and the publications stay in `postgres_data`. A plain `docker compose up -d` would also recreate
+every other container whose definition changed (for instance Keycloak), so name the service. In this order, from `docker/`:
+
+```bash
+# 1. stop the services (./apps.sh down for those in Docker)
+# 2. Kafka Connect first: a stopping Postgres waits until its WAL readers have everything
+docker compose stop kafka-connect
+docker compose stop -t 60 postgres
+# 3. a new container with the new setting, on the same volume
+docker compose up -d --wait postgres
+docker exec postgres psql -U postgres -tAc "SHOW max_connections"
+# 4. the connectors go on where their slots stopped. Connect needs up to a minute; then every connector and task must
+#    be RUNNING before the services start
+docker compose start kafka-connect
+until curl -sf -o /dev/null localhost:9084/connectors; do sleep 2; done; sleep 10
+curl -s 'localhost:9084/connectors?expand=status'
+# 5. start the services
+```
+
+Nothing is lost while Connect is stopped: the slots keep the WAL. Forgot to stop Connect? Tested once: Postgres still shut down cleanly,
+the connectors came back by themselves after about 10 seconds, and the last event was sent twice (consumers are idempotent).
+Check that every connector and task is `RUNNING`.
+
+**How many connections.** `max_connections` is 200. One of each service uses up to 66 (pools: stores 12, inventory 14, order 20,
+customer 10, cart 10), each connector 1 or 2 (its WAL sender counts against `max_wal_senders` instead): 74 together, 140 with two of each
+service. A bigger pool or another service: add it up again, and leave room for psql and an IDE. The services connect as the superuser here, so the
+connections Postgres reserves for superusers do not keep one free for you.
 
 ## Switching to these volumes (once)
 
@@ -52,7 +83,7 @@ recreates only `kafka` and `zookeeper`, and the still-running `kafka-connect` br
 
 ```bash
 cd docker
-# stop stores-service and inventory-service too (in Docker: ./apps.sh down)
+# stop the services too (in Docker: ./apps.sh down)
 docker compose down --remove-orphans
 docker compose up -d
 docker logs --since 3m kafka-connect 2>&1 | grep -E "Kafka Connect started|ERROR"
@@ -88,7 +119,7 @@ kt --describe --topic _connect_offsets | head -1
 ./kafka-connect/register-connectors.sh
 ```
 
-Then restart stores-service and inventory-service (their Kafka clients also hold the old metadata). A restarted container
+Then restart stores-, inventory- and order-service (their Kafka clients also hold the old metadata). A restarted container
 keeps its old log: always read it with `--since`, or an old "Kafka Connect started" line looks like success.
 
 ## Keycloak
