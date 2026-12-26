@@ -70,8 +70,8 @@ Nothing is lost while Connect is stopped: the slots keep the WAL. Forgot to stop
 the connectors came back by themselves after about 10 seconds, and the last event was sent twice (consumers are idempotent).
 Check that every connector and task is `RUNNING`.
 
-**How many connections.** `max_connections` is 200. One of each service uses up to 66 (pools: stores 12, inventory 14, order 20,
-customer 10, cart 10), each connector 1 or 2 (its WAL sender counts against `max_wal_senders` instead): 74 together, 140 with two of each
+**How many connections.** `max_connections` is 200. One of each service uses up to 70 (pools: stores 12, inventory 14, order 20,
+customer 10, cart 14), each connector 1 or 2 (its WAL sender counts against `max_wal_senders` instead): 78 together, 148 with two of each
 service. A bigger pool or another service: add it up again, and leave room for psql and an IDE. The services connect as the superuser here, so the
 connections Postgres reserves for superusers do not keep one free for you.
 
