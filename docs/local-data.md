@@ -119,7 +119,7 @@ kt --describe --topic _connect_offsets | head -1
 ./kafka-connect/register-connectors.sh
 ```
 
-Then restart stores-, inventory- and order-service (their Kafka clients also hold the old metadata). A restarted container
+Then restart stores-, inventory-, order- and cart-service (their Kafka clients also hold the old metadata). A restarted container
 keeps its old log: always read it with `--since`, or an old "Kafka Connect started" line looks like success.
 
 ## Keycloak

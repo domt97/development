@@ -27,10 +27,9 @@ docker compose up -d --force-recreate kafka-connect
 | `postgres-cdc` | `store.outbox_events` (stores-service) + `store.debezium_heartbeat` | `debezium_store_v2_slot` | `debezium_store_v2_publication` (`sql/store-outbox-cdc.sql`, insert-only; first created by Debezium's former `filtered` autocreate) | `ProductCreated`, `ProductUpdated` (pre-created; older stacks: *Recreate ProductCreated / ProductUpdated* below); `MerchantMemberChanged` (pre-created, compacted) |
 | `inventory-outbox-cdc` | `inventory.outbox_events` (inventory-service V5) + `inventory.debezium_heartbeat` | `debezium_inventory_slot` | `debezium_inventory_publication` (`sql/inventory-outbox-cdc.sql`, insert-only) | the stock replies of ADR 0006 (pre-created) |
 | `order-outbox-cdc` | `orders.outbox_events` (order-service V1) + `orders.debezium_heartbeat` | `debezium_orders_slot` | `debezium_orders_publication` (`sql/order-outbox-cdc.sql`, insert-only) | `CheckoutPlaced`, `CheckoutRejected` and the stock commands `ReserveStock`, `ConfirmStockReservation`, `ReleaseStockReservation` (pre-created) |
-| `cart-outbox-cdc` | `cart.outbox_events` (cart-service V2) + `cart.debezium_heartbeat` | `debezium_cart_slot` | `debezium_cart_publication` (`sql/cart-outbox-cdc.sql`, insert-only) | `PlaceCheckout` (pre-created); cart-service does not write it yet |
+| `cart-outbox-cdc` | `cart.outbox_events` (cart-service V2) + `cart.debezium_heartbeat` | `debezium_cart_slot` | `debezium_cart_publication` (`sql/cart-outbox-cdc.sql`, insert-only) | `PlaceCheckout` (pre-created) |
 
-Every service with an outbox inserts each row with `id` = the payload `eventId` and **deletes it in the same transaction**
-(cart-service writes no row yet): the
+Every service with an outbox inserts each row with `id` = the payload `eventId` and **deletes it in the same transaction**: the
 tables are always empty, the INSERT reaches Kafka only through the WAL, and the insert-only publications never send the
 DELETEs (`tombstones.on.delete=false` and the EventRouter, which ignores DELETE operations on an outbox, are the second
 and third guard). Consequence: a lost or recreated slot loses the events of the gap for good (runbooks below).
@@ -505,14 +504,16 @@ stack mounts its secrets from another checkout), and the behaviour after a Kafka
 
 ## `cart-outbox-cdc` (cart-service outbox, ADR 0011)
 
-cart-service will write the command `PlaceCheckout` to `cart.outbox_events` with `id` = the payload `eventId` and delete
-the row in the same transaction, like the other services. **It writes nothing yet**: the connector is set up first,
-because a row written before its slot exists is never published. So the cart's checkout may be switched on only where
-this connector is registered and its Verify has passed. Same EventRouter settings (topic = `event_type`, key =
+cart-service writes the command `PlaceCheckout` to `cart.outbox_events` with `id` = the payload `eventId` and deletes the
+row in the same transaction, like the other services: when a shopper orders the cart, and again while there is no answer.
+**The checkout is off by default** (`CHECKOUT_ENABLED` of cart-service), so normally the table gets no row; after switching it off, checkouts
+still open are sent again for a few minutes. A row written before the slot exists is never published. So the cart's checkout may be
+switched on only where this connector is registered and its Verify has passed (the other conditions: ADR 0011, *Switches*). Same EventRouter settings (topic = `event_type`, key =
 `aggregate_id` = cartId, header `id` = `eventId`, header `correlationContext`), insert-only publication, heartbeat
 (`cart.debezium_heartbeat`, every 60 s, pruned to one hour, dropped by the `Filter`) and privileges as
 `inventory-outbox-cdc` above, with schema `cart`. The runbook of `inventory-outbox-cdc` applies too, with `cart` /
-`debezium_cart_slot` / `debezium_cart_publication`.
+`debezium_cart_slot` / `debezium_cart_publication`, except what repairs a lost or recreated slot: the `PlaceCheckout` of the gap are gone, but
+cart-service sends them again 1, 2 and 4 minutes after the first time and asks order-service from 11 minutes on, so no cart stays locked.
 
 - **Guard**: `kafka-connect/sql/cart-outbox-cdc.sql` refuses to run until cart-service's Flyway **V2** is applied: the
   outbox comes with V2, so a cart database at V1 is refused too ("start the current cart-service once").
@@ -523,7 +524,8 @@ this connector is registered and its Verify has passed. Same EventRouter setting
 
 ### Verify cart-outbox-cdc
 
-No service writes to this outbox yet, so one row is inserted and deleted by hand, in one transaction. Its type is
+Until the checkout is switched on no service writes to this outbox, so one row is inserted and deleted by hand, in one
+transaction; the check works the same when it is on. Its type is
 `VerifyCartOutbox`, **never `PlaceCheckout`**: a made-up `PlaceCheckout` would stay in the real topic for 14 days, and
 order-service would read it as soon as its listener is on. From `docker/`, in bash or zsh:
 
@@ -578,4 +580,9 @@ Postgres 16; the real files of this repo, cart-service's and order-service's mig
 - Topic deleted while Connect ran, then rows sent at once: Connect made the topic again, with 1 partition instead of 6, and one of
   seven rows never showed up in it, while connector and task stayed `RUNNING`.
 
-**Not tested:** a `PlaceCheckout` written by cart-service itself, and a failing heartbeat query.
+2026-12-27, in another throwaway stack like it, with cart-service (`CHECKOUT_ENABLED=true`) and order-service (its listener on) as
+running services, and stand-ins for Keycloak, stores- and inventory-service: four checkouts, two of them each asked for by
+five requests at once, gave four `PlaceCheckout` records. order-service answered each one, through `order-outbox-cdc`, and
+cart-service took over every answer (three refused, partly because of wrong data from a stand-in; one placed). The outbox was empty afterwards.
+
+**Not tested:** the same in the local stack, and a failing heartbeat query.
