@@ -279,7 +279,7 @@ services:
       - max_replication_slots=10
       - -c
       - max_wal_senders=10
-      # One of each service uses up to 74 connections (pools 66, four connectors up to 8), two of each 140: the default
+      # One of each service uses up to 88 connections (pools 80, four connectors up to 8), two of each 168: the default
       # of 100 does not fit a second set. A change here: docs/local-data.md, "Changing a Postgres setting".
       - -c
       - max_connections=200
