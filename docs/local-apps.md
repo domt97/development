@@ -34,15 +34,16 @@ docker logs -f stores-service
   is checked out before you run it.
 - **One service in the IDE, the rest in Docker**: start it in the IDE first, then `./apps.sh up`. The script sees its port in use, leaves
   it there and points the containers at it. When it moves into Docker or out of it, run `./apps.sh up` again
-  (or name the services that call it, for stores-service `./apps.sh up oms-gateway cart-service order-service`; the moved service itself only
-  when it moves into Docker).
-- **One place per service**: `docker stop <service>` before you start it in the IDE. A second inventory-service or order-service would
-  take part of the Kafka messages.
+  (or name the services that call it, for stores-service `./apps.sh up oms-gateway cart-service order-service`, for order-service
+  `./apps.sh up oms-gateway cart-service`; the moved service itself only when it moves into Docker).
+- **One place per service**: `docker stop <service>` before you start it in the IDE. A second inventory-service, order-service or
+  cart-service would take part of the Kafka messages.
 - The repos are expected next to this one; otherwise set `OMS_REPOS=/path/to/the/folder`. If the infrastructure runs in another
   Docker network than `docker_default`, set `OMS_INFRA_NETWORK`.
 - After a code change run `./apps.sh up` again: only what changed is rebuilt. An import that is running is cut off.
 - **A service `exited (1)` while the others are healthy**: read `docker logs <service>`, then `./apps.sh up` again. Containers are not restarted
-  by themselves. inventory-service, for example, ends when LocalStack does not answer at its start.
+  by themselves. inventory-service, for example, ends when LocalStack does not answer at its start,
+  and the services that read Kafka (inventory-, order- and cart-service) when the `kafka` container is not running (`apps.sh` checks only Postgres).
 - **LocalStack keeps nothing after a restart**: without `terraform apply` the bucket is missing and imports fail, although the service is healthy.
 
 ## How it fits together

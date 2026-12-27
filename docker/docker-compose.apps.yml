@@ -113,11 +113,13 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: localdev
       DB_URL: jdbc:postgresql://postgres:5432/cart?currentSchema=cart
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       OMS_SECURITY_JWK_SET_URI: *jwks
       # Named after the properties: application-localdev.yaml has literals here, which the usual variables do not change.
       APP_CLIENTS_SERVICE_TOKEN_URI: *token
       APP_CLIENTS_STORES_BASE_URL: http://${STORES_SERVICE_HOST:-stores-service}:8048
       APP_CLIENTS_INVENTORY_BASE_URL: http://${INVENTORY_SERVICE_HOST:-inventory-service}:8058
+      APP_CLIENTS_ORDER_BASE_URL: http://${ORDER_SERVICE_HOST:-order-service}:8068
       CART_SERVICE_CLIENT_SECRET:
     ports:
       - "127.0.0.1:8108:8108"
