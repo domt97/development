@@ -15,7 +15,8 @@ or `docker volume rm` deletes them (Compose prefixes them with the project name,
 
 ## Resetting
 
-Stop everything that talks to Kafka **first** (`docker compose down`, and the services;
+Stop everything that talks to Kafka **first** (`docker compose --profile tools down`, and the services; without the profile
+a running Kafka UI or Schema Registry is left behind;
 `./apps.sh down` first for what runs in Docker, `local-apps.md`, or the network cannot be removed). A client
 that keeps running while Kafka is replaced still uses the old cluster's metadata and writes to the new one: Kafka then
 auto-creates Kafka Connect's and Schema Registry's internal topics with defaults (1 partition, `cleanup.policy=delete`),
@@ -26,7 +27,7 @@ and Kafka Connect refuses to start (see *Kafka Connect exits after a Kafka reset
   ```bash
   cd docker
   # keeps every volume (only down -v deletes them)
-  docker compose down --remove-orphans
+  docker compose --profile tools down --remove-orphans
   # docker volume ls for the names
   docker volume rm docker_kafka_data docker_zookeeper_data docker_zookeeper_log
   docker compose up -d
@@ -39,7 +40,7 @@ and Kafka Connect refuses to start (see *Kafka Connect exits after a Kafka reset
   ```
   Then start the services. Postgres keeps the slots, so nothing is published twice and nothing
   written meanwhile is lost (`docs/connectors.md`, *First setup, and after a Kafka reset*).
-- **Everything:** stop the services (`./apps.sh down` for those in Docker), `docker compose down -v`, then `docker compose up -d` (the empty volume creates
+- **Everything:** stop the services (`./apps.sh down` for those in Docker), `docker compose --profile tools down -v`, then `docker compose up -d` (the empty volume creates
   the databases again, `postgres/init/01-databases.sh`), Terraform in `infra/local`, and the connectors' first setup
   (`docs/connectors.md`: topics first, then start stores-, inventory-, order- and cart-service once, the four publication SQL files,
   register). Keycloak starts over too: the realm is imported again, with new signing keys (*Keycloak* below).
@@ -75,6 +76,23 @@ customer 10, cart 14), each connector 1 or 2 (its WAL sender counts against `max
 service. A bigger pool or another service: add it up again, and leave room for psql and an IDE. The services connect as the superuser here, so the
 connections Postgres reserves for superusers do not keep one free for you.
 
+## Memory
+
+After a start the infrastructure takes about 2.6 GB of Docker's memory: Keycloak 0.8, Kafka Connect 0.7, LocalStack 0.55, Kafka 0.45, the rest
+0.15. Kafka Connect grows to about 0.85 GB when it catches up after a stop. `docker stats --no-stream` shows it.
+
+- **Heap sizes** are set in `docker-compose.yml` (`KAFKA_HEAP_OPTS` of `zookeeper`, `kafka` and `kafka-connect`). Without them the images
+  reserve up to 512 MB, 1 GB and 2 GB, and a Java process hardly ever gives memory back. `OutOfMemoryError` in `docker logs <container>`: raise
+  that container's `-Xmx` and `docker compose up -d <container>`, then check that every connector and task is `RUNNING`. These are local values,
+  not production sizing.
+- **Kafka UI and Schema Registry start only when named** (Compose profile `tools`), together about 0.6 GB. No service uses Schema Registry; Kafka UI only shows
+  the topics:
+  ```bash
+  docker compose up -d kafka-ui     # http://localhost:8080
+  docker compose stop kafka-ui
+  ```
+  `docker compose up -d` does not stop them: if they still run from before, `docker compose stop kafka-ui schemaregistry` once.
+
 ## Switching to these volumes (once)
 
 ZooKeeper and Kafka used to keep their data in anonymous volumes, so the first start with this file gives them empty
@@ -84,7 +102,7 @@ recreates only `kafka` and `zookeeper`, and the still-running `kafka-connect` br
 ```bash
 cd docker
 # stop the services too (in Docker: ./apps.sh down)
-docker compose down --remove-orphans
+docker compose --profile tools down --remove-orphans
 docker compose up -d
 docker logs --since 3m kafka-connect 2>&1 | grep -E "Kafka Connect started|ERROR"
 # topics first, with their partitions
@@ -107,11 +125,11 @@ but the slots keep the WAL with their INSERTs, and the connectors publish them o
 
 ```bash
 alias kt='docker exec -e JMX_PORT= -e KAFKA_JMX_OPTS= kafka kafka-topics --bootstrap-server kafka:29092'
-docker compose stop kafka-connect schemaregistry
+docker compose stop kafka-connect kafka-ui schemaregistry
 kt --describe --topic '_connect_offsets|_connect_status|_connect_configs|_schemas' | grep PartitionCount
 #  wrong when Configs has no cleanup.policy=compact (or _connect_offsets has 1 partition instead of 25)
 kt --delete --topic '_connect_offsets|_connect_status|_connect_configs|_schemas'
-docker compose up -d kafka-connect schemaregistry
+docker compose up -d kafka-connect
 docker logs --since 3m kafka-connect 2>&1 | grep -E "Kafka Connect started|ERROR"
 # PartitionCount: 25, cleanup.policy=compact
 kt --describe --topic _connect_offsets | head -1

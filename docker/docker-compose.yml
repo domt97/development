@@ -1,6 +1,9 @@
+# Memory: the Java containers get a heap that fits this stack. Left alone, their images reserve far more than they use
+# (docs/local-data.md, "Memory"). kafka-ui and schemaregistry start only when named: `docker compose up -d kafka-ui`.
 services:
   kafka-ui:
     container_name: kafka-ui
+    profiles: ["tools"]
     platform: linux/arm64/v8
     image: provectuslabs/kafka-ui
     ports:
@@ -8,14 +11,12 @@ services:
     depends_on:
       - zookeeper
       - kafka
-      - schemaregistry
       - kafka-connect
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
       KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
       KAFKA_CLUSTERS_0_JMXPORT: 9997
-      KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://schemaregistry:9085
       KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: first
       KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://kafka-connect:9084
 
@@ -25,6 +26,7 @@ services:
     environment:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
+      KAFKA_HEAP_OPTS: -Xms64M -Xmx128M   # image default: 512 MB; uses about 50 MB
     ports:
       - 2181:2181
     # Kafka's cluster id and topic metadata live here: keep it together with kafka_data (docs/local-data.md).
@@ -49,6 +51,8 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      # Image default: 1 GB. Not below 512 MB: the log cleaner of the compacted topics alone takes 128 MB of it.
+      KAFKA_HEAP_OPTS: -Xms256M -Xmx512M
       JMX_PORT: 9997
       KAFKA_JMX_OPTS: -Dcom.sun.management.jmxremote -Dcom.sun.management.jmxremote.authenticate=false -Dcom.sun.management.jmxremote.ssl=false -Djava.rmi.server.hostname=kafka -Dcom.sun.management.jmxremote.rmi.port=9997
     # Topics, consumer offsets, Kafka Connect's configs/offsets/status and Schema Registry's _schemas.
@@ -86,9 +90,11 @@ services:
 #      KEY_CONVERTER_SCHEMAS_ENABLE: "false"
 #      VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
 
+  # No service or connector uses it: messages are plain JSON without registered schemas.
   schemaregistry:
     image: confluentinc/cp-schema-registry:7.3.0
     container_name: schemaregistry
+    profiles: ["tools"]
     ports:
       - 9085:9085
     depends_on:
@@ -118,14 +124,13 @@ services:
     depends_on:
       kafka:
         condition: service_started
-      schemaregistry:
-        condition: service_started
       postgres:
         condition: service_healthy
 
     environment:
       CONNECT_BOOTSTRAP_SERVERS: kafka:29092
       CONNECT_GROUP_ID: compose-connect-group
+      KAFKA_HEAP_OPTS: -Xms128M -Xmx512M   # image default: up to 2 GB; the four connectors use about 170 MB
 
       CONNECT_CONFIG_STORAGE_TOPIC: _connect_configs
       CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1

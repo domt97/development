@@ -15,8 +15,8 @@ passwords, no TLS, ports on 127.0.0.1. Running a service from the IDE or with `.
 
 oms-web is not in Docker: `npm run dev` as before, it calls the gateway on `localhost:8078` either way.
 
-**Before the first run, give Docker Desktop 10 GB of memory** (Settings, Resources): the infrastructure uses about 4.5 GB and the
-seven services about 2.5 GB, more while they start. Short of memory, Linux kills the largest process, usually Kafka Connect. With less
+**Before the first run, give Docker Desktop 10 GB of memory** (Settings, Resources): the infrastructure uses about 2.6 GB (`local-data.md`, *Memory*) and the
+seven services about 2.5 GB, more while they start. All seven with 8 GB has not been tried. Short of memory, Linux kills one of the largest processes, for example Keycloak or Kafka Connect. With less
 than that the script refuses more than three services (`OMS_SKIP_MEMORY_CHECK=1` starts them anyway).
 
 ## Use

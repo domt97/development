@@ -65,7 +65,7 @@ up() {
   done
   [ -n "$start" ] || fail "Nothing to start: every service runs outside Docker."
 
-  # Short of memory, Linux kills the largest process, which is one of the infrastructure (Kafka Connect), not a service.
+  # Short of memory, Linux kills one of the largest processes: the infrastructure (Keycloak, Kafka Connect), not a service.
   count=0
   for entry in $SERVICES; do
     name="${entry%%:*}"
