@@ -14,7 +14,7 @@ SERVICES="stores-service:8048:9048 inventory-service:8058:9058 order-service:806
   cart-service:8108:9108 auth-service:8088:9088 oms-gateway:8078:9078"
 NETWORK="${OMS_INFRA_NETWORK:-docker_default}"
 export OMS_REPOS="${OMS_REPOS:-$(cd ../.. && pwd)}"
-MIN_MEMORY=9500000000   # what Docker reports when it is set to 10 GB is a little more
+MIN_MEMORY=8000000000   # what Docker reports when it is set to 8 GB is a little more
 
 compose() { docker compose -f docker-compose.apps.yml "$@"; }
 in_docker() { [ -n "$(docker ps -q --filter "name=^$1$")" ]; }
@@ -72,7 +72,7 @@ up() {
     case " $start " in *" $name "*) count=$((count + 1)) ;; *) if in_docker "$name"; then count=$((count + 1)); fi ;; esac
   done
   if [ "$count" -gt 3 ] && [ "$(docker info --format '{{.MemTotal}}')" -lt "$MIN_MEMORY" ] && [ -z "${OMS_SKIP_MEMORY_CHECK:-}" ]; then
-    fail "$count services need Docker to have 10 GB of memory (Docker Desktop, Settings, Resources). Or name up to three: ./$self up stores-service"
+    fail "$count services need Docker to have 8 GB of memory (Docker Desktop, Settings, Resources). Or name up to three: ./$self up stores-service"
   fi
 
   for name in $start; do

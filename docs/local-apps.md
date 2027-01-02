@@ -15,15 +15,16 @@ passwords, no TLS, ports on 127.0.0.1. Running a service from the IDE or with `.
 
 oms-web is not in Docker: `npm run dev` as before, it calls the gateway on `localhost:8078` either way.
 
-**Before the first run, give Docker Desktop 10 GB of memory** (Settings, Resources): the infrastructure uses about 2.6 GB (`local-data.md`, *Memory*) and the
-seven services about 2.5 GB, more while they start. All seven with 8 GB has not been tried. Short of memory, Linux kills one of the largest processes, for example Keycloak or Kafka Connect. With less
-than that the script refuses more than three services (`OMS_SKIP_MEMORY_CHECK=1` starts them anyway).
+**Before the first run, give Docker Desktop 8 GB of memory** (Settings, Resources): the infrastructure uses 2.6 to 2.9 GB (`local-data.md`, *Memory*) and the
+seven services about 2.4 GB while they answer reads; their limits above add up to 3.8 GB. That leaves little room: stop Kafka UI and Schema Registry
+when all seven are busy (`local-data.md`, *Memory*). Short of memory, Linux kills one of the largest processes, for example Keycloak or Kafka Connect.
+With less than 8 GB the script refuses more than three services (`OMS_SKIP_MEMORY_CHECK=1` starts them anyway).
 
 ## Use
 
 ```bash
 cd docker
-docker compose up -d     # the infrastructure, if it is not running; after a LocalStack restart also terraform apply (local-data.md)
+docker compose up -d     # the infrastructure, if it is not running, and once after an update of this repo; after a LocalStack restart also terraform apply (local-data.md)
 ./apps.sh up             # all services: builds the jars and images from what is checked out, starts, waits until healthy
 ./apps.sh up cart-service oms-gateway   # only these (again, after a code change)
 docker logs -f stores-service
