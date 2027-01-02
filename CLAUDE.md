@@ -9,7 +9,7 @@ resources are defined today.
 
 | Path | Contains |
 |------|----------|
-| `docker/docker-compose.yml` | Kafka + Zookeeper, Kafka UI (8080), Schema Registry (9085), Kafka Connect with Debezium (9084), Postgres 16 (5432, DBs `store`, `inventory`, `cart`, `orders`, `customer`), Redis (6379), Keycloak (8180, 127.0.0.1 only), LocalStack |
+| `docker/docker-compose.yml` | Kafka + Zookeeper, Kafka Connect with Debezium (9084), Postgres 16 (5432, DBs `store`, `inventory`, `cart`, `orders`, `customer`), Redis (6379), Keycloak (8180, 127.0.0.1 only), LocalStack; only when named: Kafka UI (8080), Schema Registry (9085) (`docs/local-data.md`, *Memory*) |
 | `docker/docker-compose.apps.yml`, `docker/apps.sh` | The OMS backend services as containers, a compose project of their own: `docs/local-apps.md` |
 | `docker/postgres/init/01-databases.sh` | Creates the service databases (`store`, `inventory`, `cart`, `orders`, `customer`) on a fresh volume; idempotent, run it by hand on an existing one |
 | `docker/kafka/create-topics.sh` | Message topics with their partition count and config: stock commands and replies (ADR 0006), checkout (ADR 0007), `ProductCreated` / `ProductUpdated`, the compacted `MerchantMemberChanged` (ADR 0008); not the DLTs (services) or Debezium heartbeat topics |
@@ -22,7 +22,7 @@ resources are defined today.
 | `docker/kafka-connect/register-connectors.sh` | Applies every connector config and waits until it is RUNNING |
 | `docker/infra/local/*.tf` | Terraform for LocalStack: S3 bucket (with browser-upload CORS and a lifecycle rule for uploaded import files), SQS queue, EventBridge rule and target |
 | `docs/connectors.md` | Connector setup, WAL and replication slots, verify steps, runbooks, how to change a connector |
-| `docs/local-data.md` | What survives a restart, how to reset, changing a Postgres setting, recovering Kafka Connect, Keycloak (tokens, reset) |
+| `docs/local-data.md` | What survives a restart, how to reset, memory, changing a Postgres setting, recovering Kafka Connect, Keycloak (tokens, reset) |
 
 ## Changing things — checklist
 
